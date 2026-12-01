@@ -1,5 +1,5 @@
 rakam x = 5;
-law (x > 3) etba3(x);
+law (x > 3) adeek(x);
 law (x > 10) {
     x = 10;
 } gher_kda {

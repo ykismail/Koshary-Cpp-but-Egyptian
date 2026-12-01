@@ -8,7 +8,7 @@ kamel {
     i = i - 1;
 } lehad (i == 0);
 lef (rakam j = 0; j < 10; j = j + 1) {
-    etba3(j);
+    adeek(j);
 }
-lef (i = 0; i < 3; i = i + 1) etba3(i);
+lef (i = 0; i < 3; i = i + 1) adeek(i);
 lef (;;) { khalas; }

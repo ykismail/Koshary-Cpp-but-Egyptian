@@ -36,5 +36,5 @@ Circle c = gedid Circle();
 c.center = p;
 c.center.x = 10;
 c.radius = 2.5;
-etba3(c.area());
-etba3(c.center.getX() + 1);
+adeek(c.area());
+adeek(c.center.getX() + 1);

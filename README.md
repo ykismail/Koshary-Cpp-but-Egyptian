@@ -1,4 +1,4 @@
-# Koshary 🍝 — Python, but Egyptian
+# Koshary 🍝 — C++, but Egyptian
 
 > CMP(N)403 Languages & Compilers project — Cairo University, Faculty of Engineering.
 
@@ -11,7 +11,7 @@ fasl Point {
     wala_haga move(rakam dx) { x = x + dx; }
 }
 Point p = gedid Point();
-law (p.x > 3) etba3("kebir"); gher_kda etba3("soghayar");
+law (p.x > 3 w p.x < 10) adeek("tamam"); gher_kda adeek("la2");
 ```
 
 **Current phase:** Phase 1 — lexer (`src/lexer.l`) and parser (`src/parser.y`).
@@ -39,6 +39,7 @@ so conflicts can't sneak into `main`.
 ```
 src/lexer.l          Lex specification (tokens)
 src/parser.y         Yacc grammar
+src/messages.h       success / error message wording
 tests/valid/         .ksh programs that must parse
 tests/invalid/       .ksh programs that must be rejected
 docs/                language spec, project document material

@@ -7,6 +7,8 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "messages.h"
 
 extern int yylex(void);
 extern int yylineno;
@@ -34,8 +36,11 @@ int syntax_errors = 0;
 %token IF "law" ELSE "gher_kda" WHILE "toolma" FOR "lef"
 %token REPEAT "kamel" UNTIL "lehad" SWITCH "hasab" CASE "law_kan"
 %token DEFAULT "ay_haga" BREAK "khalas" CONTINUE "kammel" RETURN "rag3"
-%token CLASS "fasl" NEW "gedid" THIS "ana" PRINT "etba3"
+%token CLASS "fasl" NEW "gedid" THIS "ana" PUBLIC "makshoof" PRIVATE "serri"
+%token PRINT "adeek" INPUT "edini" NULL_LITERAL "fady"
 %token EQ "==" NE "!=" LE "<=" GE ">=" AND "&&" OR "||"
+%token INC "++" DEC "--"
+%token ADD_ASSIGN "+=" SUB_ASSIGN "-=" MUL_ASSIGN "*=" DIV_ASSIGN "/=" MOD_ASSIGN "%="
 
 %token <ival> INT_LITERAL    "integer literal"
 %token <fval> FLOAT_LITERAL  "float literal"
@@ -92,8 +97,19 @@ type
 /* ================= declarations ================= */
 
 var_decl
-    : type IDENTIFIER ';'
-    | type IDENTIFIER '=' expr ';'
+    : type decl_list ';'                /* rakam a, b = 2, c[5]; */
+    ;
+
+decl_list
+    : decl_item
+    | decl_list ',' decl_item
+    ;
+
+decl_item
+    : IDENTIFIER
+    | IDENTIFIER '=' expr
+    | IDENTIFIER '[' INT_LITERAL ']'                            /* array        */
+    | IDENTIFIER '[' INT_LITERAL ']' '=' '{' arg_list '}'       /* array + init */
     ;
 
 const_decl
@@ -118,6 +134,7 @@ param_list
 
 param
     : type IDENTIFIER
+    | type IDENTIFIER '[' ']'           /* array parameter */
     ;
 
 /* ================= classes ================= */
@@ -132,9 +149,15 @@ member_list
     ;
 
 member
-    : var_decl                                          /* attribute   */
-    | type IDENTIFIER '(' param_list_opt ')' block      /* method      */
-    | IDENTIFIER '(' param_list_opt ')' block           /* constructor */
+    : access_opt var_decl                                           /* attribute   */
+    | access_opt type IDENTIFIER '(' param_list_opt ')' block       /* method      */
+    | access_opt IDENTIFIER '(' param_list_opt ')' block            /* constructor */
+    ;
+
+access_opt
+    : /* empty */                       /* default access (decided in Phase 2) */
+    | PUBLIC
+    | PRIVATE
     ;
 
 /* ================= statements ================= */
@@ -154,7 +177,8 @@ statement
     | CONTINUE ';'
     | RETURN ';'
     | RETURN expr ';'
-    | PRINT '(' expr ')' ';'
+    | PRINT '(' expr ')' ';'                    /* adeek(x);  output */
+    | INPUT '(' postfix_expr ')' ';'            /* edini(x);  input  */
     | ';'                                       /* empty statement */
     ;
 
@@ -170,6 +194,15 @@ stmt_list
 /* lvalue validity (x, obj.attr, this.attr) is checked in Phase 2 */
 assignment
     : postfix_expr '=' expr
+    | postfix_expr ADD_ASSIGN expr
+    | postfix_expr SUB_ASSIGN expr
+    | postfix_expr MUL_ASSIGN expr
+    | postfix_expr DIV_ASSIGN expr
+    | postfix_expr MOD_ASSIGN expr
+    | postfix_expr INC                  /* x++ */
+    | postfix_expr DEC                  /* x-- */
+    | INC postfix_expr                  /* ++x */
+    | DEC postfix_expr                  /* --x */
     ;
 
 if_stmt
@@ -261,6 +294,7 @@ postfix_expr
     | IDENTIFIER '(' arg_list_opt ')'                   /* function call     */
     | postfix_expr '.' IDENTIFIER                       /* attribute access  */
     | postfix_expr '.' IDENTIFIER '(' arg_list_opt ')'  /* method call       */
+    | postfix_expr '[' expr ']'                         /* array element     */
     ;
 
 literal
@@ -269,6 +303,7 @@ literal
     | CHAR_LITERAL
     | STRING_LITERAL
     | BOOL_LITERAL
+    | NULL_LITERAL                      /* fady */
     ;
 
 arg_list_opt
@@ -284,10 +319,13 @@ arg_list
 %%
 
 void yyerror(const char *s) {
+    /* drop bison's generic "syntax error, " prefix and keep the reason */
+    if (strncmp(s, "syntax error, ", 14) == 0) s += 14;
+
     if (yytext == NULL || yytext[0] == '\0')
-        fprintf(stderr, "Syntax error at line %d (end of file): %s\n", yylineno, s);
+        fprintf(stderr, SYNTAX_ERROR_PREFIX " (line %d, end of file): %s\n", yylineno, s);
     else
-        fprintf(stderr, "Syntax error at line %d near '%s': %s\n", yylineno, yytext, s);
+        fprintf(stderr, SYNTAX_ERROR_PREFIX " (line %d, near '%s'): %s\n", yylineno, yytext, s);
     syntax_errors++;
 }
 
@@ -303,9 +341,9 @@ int main(int argc, char **argv) {
     int result = yyparse();
 
     if (result == 0 && lex_errors == 0 && syntax_errors == 0) {
-        printf("Parsing completed successfully.\n");
+        printf(SUCCESS_MESSAGE "\n");
         return 0;
     }
-    printf("Parsing failed (%d lexical, %d syntax error(s)).\n", lex_errors, syntax_errors);
+    printf(FAILURE_MESSAGE " (%d lexical, %d syntax error(s))\n", lex_errors, syntax_errors);
     return 1;
 }

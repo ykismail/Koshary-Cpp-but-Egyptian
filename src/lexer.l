@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "parser.tab.h"
+#include "messages.h"
 
 void lex_error(const char *msg);
 %}
@@ -61,11 +62,20 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 "fasl"                      { return CLASS; }
 "gedid"                     { return NEW; }
 "ana"                       { return THIS; }
+"makshoof"                  { return PUBLIC; }
+"serri"                     { return PRIVATE; }
+"fady"                      { return NULL_LITERAL; }
 
   /* ---------- other keywords ---------- */
-"etba3"                     { return PRINT; }
+"adeek"                     { return PRINT; }
+"edini"                     { return INPUT; }
 "aywa"                      { yylval.bval = 1; return BOOL_LITERAL; }
 "la2"                       { yylval.bval = 0; return BOOL_LITERAL; }
+
+  /* ---------- word operators (same tokens as && || !) ---------- */
+"w"                         { return AND; }
+"aw"                        { return OR; }
+"msh"                       { return '!'; }
 
   /* ---------- literals ---------- */
 {DIGIT}+"."{DIGIT}+         { yylval.fval = atof(yytext); return FLOAT_LITERAL; }
@@ -84,11 +94,18 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 ">="                        { return GE; }
 "&&"                        { return AND; }
 "||"                        { return OR; }
+"++"                        { return INC; }
+"--"                        { return DEC; }
+"+="                        { return ADD_ASSIGN; }
+"-="                        { return SUB_ASSIGN; }
+"*="                        { return MUL_ASSIGN; }
+"/="                        { return DIV_ASSIGN; }
+"%="                        { return MOD_ASSIGN; }
 
   /* ---------- single-char operators & punctuation ---------- */
 "+"|"-"|"*"|"/"|"%"         { return yytext[0]; }
 "<"|">"|"!"|"="             { return yytext[0]; }
-"("|")"|"{"|"}"             { return yytext[0]; }
+"("|")"|"{"|"}"|"["|"]"     { return yytext[0]; }
 ";"|","|"."|":"             { return yytext[0]; }
 
   /* ---------- anything else ---------- */
@@ -99,6 +116,6 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 int lex_errors = 0;
 
 void lex_error(const char *msg) {
-    fprintf(stderr, "Lexical error at line %d: %s\n", yylineno, msg);
+    fprintf(stderr, LEXICAL_ERROR_PREFIX " (line %d): %s\n", yylineno, msg);
     lex_errors++;
 }

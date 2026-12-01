@@ -2,7 +2,7 @@ rakam add(rakam a, rakam b) {
     rag3 a + b;
 }
 wala_haga greet() {
-    etba3("hi");
+    adeek("hi");
     rag3;
 }
 kasr avg(kasr a, kasr b, kasr c) {
@@ -15,4 +15,4 @@ rakam fact(rakam n) {
 }
 rakam r = add(2, 3);
 greet();
-etba3(fact(add(1, 4)));
+adeek(fact(add(1, 4)));

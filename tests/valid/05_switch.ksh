@@ -1,18 +1,18 @@
 rakam day = 3;
 hasab (day) {
     law_kan 1:
-        etba3("Sunday");
+        adeek("Sunday");
         khalas;
     law_kan 2:
     law_kan 3:
-        etba3("Mid");
+        adeek("Mid");
         khalas;
     law_kan -1:
         khalas;
     ay_haga:
-        etba3("Other");
+        adeek("Other");
 }
 harf g = 'a';
 hasab (g) {
-    law_kan 'a': etba3(1); khalas;
+    law_kan 'a': adeek(1); khalas;
 }

@@ -1,4 +1,4 @@
-# Koshary 🍝 — Language Specification (Draft, Phase 1)
+# Koshary 🍝 — Language Specification (Phase 1)
 
 Koshary is a small C/Java-style language whose keywords are Egyptian Arabic written in
 Franco (Latin letters). Like the dish, it mixes a bit of everything.
@@ -19,6 +19,7 @@ Franco (Latin letters). Like the dish, it mixes a bit of everything.
 | `wala_haga` | nothing | `void` |
 | `sabet` | fixed | `const` |
 | `aywa` / `la2` | yes / no | `true` / `false` |
+| `fady` | empty | `null` |
 | `law` | if | `if` |
 | `gher_kda` | otherwise | `else` |
 | `toolma` | as long as | `while` |
@@ -31,9 +32,19 @@ Franco (Latin letters). Like the dish, it mixes a bit of everything.
 | `kammel` | carry on | `continue` |
 | `rag3` | give back | `return` |
 | `fasl` | classroom / class | `class` |
+| `makshoof` | exposed | `public` |
+| `serri` | secret | `private` |
 | `gedid` | new | `new` |
 | `ana` | me | `this` |
-| `etba3` | print it | `print` |
+| `adeek` | here you go | `print` (output) |
+| `edini` | give me | `input` |
+| `w` | and | `&&` |
+| `aw` | or | `\|\|` |
+| `msh` | not | `!` |
+
+Keywords are reserved: they cannot be used as variable, function or class names
+(so `w` cannot be a variable name). Names that only contain a keyword, such as
+`lawyer` or `ana2`, are ordinary identifiers.
 
 ## Types
 `rakam`, `kasr`, `harf`, `kalam`, `ah_la`, `wala_haga`, and any declared `fasl` name.
@@ -42,38 +53,72 @@ Franco (Latin letters). Like the dish, it mixes a bit of everything.
 ```
 rakam a;
 rakam b = 5;
-sabet kasr PI = 3.14;
+rakam x, y = 2, z;                       // several in one declaration
+sabet kasr PI = 3.14;                    // constants must have a value
 Point p = gedid Point(1, 2);
+Node head = fady;                        // empty object reference
+```
+
+## Arrays
+One-dimensional, with a constant integer size.
+```
+rakam nums[5];
+rakam primes[4] = {2, 3, 5, 7};          // with initial values
+nums[0] = 10;
+nums[i + 1] = nums[i] * 2;
+rakam sum(rakam arr[], rakam n) { ... }  // array parameter (no size)
+fasl Team { rakam scores[3]; }           // array attribute
+t.scores[2] = 7;
+Point pts[3];                            // array of objects
 ```
 
 ## Expressions
 | Precedence (low → high) | Operators | Assoc. |
 |---|---|---|
-| 1 | `\|\|` | left |
-| 2 | `&&` | left |
+| 1 | `\|\|` or `aw` | left |
+| 2 | `&&` or `w` | left |
 | 3 | `==` `!=` | left |
 | 4 | `<` `>` `<=` `>=` | left |
 | 5 | `+` `-` | left |
 | 6 | `*` `/` `%` | left |
-| 7 | unary `-`, `!` | right |
-| 8 | `.` member access, calls | left |
+| 7 | unary `-`, `!` or `msh` | right |
+| 8 | `.` member access, `[]` indexing, calls | left |
 
-Assignment is a statement (`x = expr;`), not an expression.
+```
+ah_la ok = x > 3 w msh (y == 0 aw z < 1);
+```
+
+## Assignment
+Assignment is a statement, not an expression (`a = b = 3;` is not allowed).
+```
+x = 5;
+x += 2;   x -= 2;   x *= 2;   x /= 2;   x %= 2;
+x++;   x--;   ++x;   --x;
+p.count++;
+nums[i] += 1;
+```
 
 ## Control flow
 ```
 law (cond) stmt
-law (cond) stmt gher_kda stmt              // gher_kda binds to the nearest law
+law (cond) stmt gher_kda stmt           // gher_kda binds to the nearest law
 toolma (cond) stmt
 kamel stmt lehad (cond);
-lef (init; cond; update) stmt           // init: assignment or "type id = expr"; all parts optional
+lef (init; cond; update) stmt           // init: assignment or "type id = expr"
+                                        // update: any assignment, e.g. i++ or i += 2
+                                        // all three parts are optional
 hasab (expr) {
     law_kan 1: ... khalas;
     law_kan 'a': ...
-    ay_haga: ...
+    ay_haga: ...                        // optional, must come last
 }
 khalas;  kammel;  rag3;  rag3 expr;
-etba3(expr);
+```
+
+## Input and output
+```
+edini(x);            // read a value into a variable, attribute or array element
+adeek(expr);         // print a value
 ```
 
 ## Blocks
@@ -83,36 +128,52 @@ block, and anywhere else in it.
 ## Functions
 ```
 rakam add(rakam a, rakam b) { rag3 a + b; }
-wala_haga greet() { etba3("ahlan"); }
+wala_haga greet() { adeek("ahlan"); }
 rakam r = add(2, 3);
 ```
 
 ## Classes (`fasl`) and objects
 ```
-fasl Point {
-    rakam x;                             // attribute
-    rakam y = 0;                         // attribute with initializer
+fasl Account {
+    serri kasr balance;                       // private attribute
+    makshoof kalam owner;                     // public attribute
+    rakam id;                                 // no modifier
 
-    Point(rakam px, rakam py) {          // constructor (same name as the class, no return type)
-        ana.x = px;
-        ana.y = py;
+    makshoof Account(kalam o) {               // constructor (same name as the class)
+        ana.owner = o;
+        balance = 0.0;
     }
 
-    wala_haga move(rakam dx, rakam dy) { // method
-        x = x + dx;
+    makshoof wala_haga deposit(kasr amount) { // method
+        balance += amount;
     }
 }
 
-Point p = gedid Point(1, 2);             // declaration + instantiation
-Point q;                                 // declaration only
-p.x = 5;                                 // attribute write
-rakam v = p.x;                           // attribute read
-p.move(1, -1);                           // method call
+Account acc = gedid Account("jooo");     // declaration + instantiation
+Account other;                           // declaration only
+acc.owner = "mona";                      // attribute write
+kalam o = acc.owner;                     // attribute read
+acc.deposit(100.0);                      // method call
 c.center.x = 10;                         // chained access
 ```
+`makshoof` / `serri` may be placed before any attribute, method or constructor.
+Enforcing them (e.g. reporting access to a `serri` attribute from outside the
+class) is a Phase 2 semantic check.
 
 ## Comments
 `// line comment` and `/* block comment */`
+
+## Messages
+
+| Situation | Message |
+|---|---|
+| Success | `Tamam ya basha! Eshta w fol 3alek ✔` |
+| Failure summary | `Mesh tamam ya basha ✘ (N lexical, M syntax error(s))` |
+| Lexical error | `Harf gharib: eh dah ya negm? (line L): <reason>` |
+| Syntax error | `Ya3ni eh ya coach? Fahemny (line L, near 'tok'): <reason>` |
+| Semantic error (Phase 2) | `Ghalat ya m3allem (line L): <reason>` |
+
+All messages are defined in `src/messages.h`.
 
 ## Tokens
 
@@ -127,21 +188,29 @@ c.center.x = 10;                         // chained access
 | `SWITCH` `CASE` `DEFAULT` | `hasab` `law_kan` `ay_haga` | Switch statement |
 | `BREAK` `CONTINUE` `RETURN` | `khalas` `kammel` `rag3` | Jump statements |
 | `CLASS` | `fasl` | Class declaration |
+| `PUBLIC` `PRIVATE` | `makshoof` `serri` | Member access modifiers |
 | `NEW` | `gedid` | Object instantiation |
 | `THIS` | `ana` | Reference to the current object inside methods |
-| `PRINT` | `etba3` | Output statement |
-| `IDENTIFIER` | `[a-zA-Z_][a-zA-Z0-9_]*` | Variable, function, class, attribute or method name |
+| `PRINT` | `adeek` | Output statement |
+| `INPUT` | `edini` | Input statement |
+| `IDENTIFIER` | `[a-zA-Z_][a-zA-Z0-9_]*` | Variable, function, class, attribute, method or array name |
 | `INT_LITERAL` | `[0-9]+` | Integer constant |
 | `FLOAT_LITERAL` | `[0-9]+\.[0-9]+` | Real constant |
 | `CHAR_LITERAL` | `'c'` (escapes allowed) | Character constant |
 | `STRING_LITERAL` | `"..."` (escapes allowed) | String constant |
 | `BOOL_LITERAL` | `aywa` `la2` | Boolean constant |
+| `NULL_LITERAL` | `fady` | Empty object reference |
 | `EQ` `NE` `LE` `GE` | `==` `!=` `<=` `>=` | Relational operators |
-| `AND` `OR` | `&&` `\|\|` | Logical operators |
+| `AND` `OR` | `&&` or `w`, `\|\|` or `aw` | Logical operators |
+| `'!'` | `!` or `msh` | Logical NOT |
+| `INC` `DEC` | `++` `--` | Increment / decrement |
+| `ADD_ASSIGN` `SUB_ASSIGN` `MUL_ASSIGN` `DIV_ASSIGN` `MOD_ASSIGN` | `+=` `-=` `*=` `/=` `%=` | Compound assignment |
 | `'+' '-' '*' '/' '%'` | | Arithmetic operators |
-| `'<' '>' '!' '='` | | Relational, logical NOT, assignment |
+| `'<' '>' '='` | | Relational, assignment |
 | `'.'` | | Member access (class-related) |
+| `'[' ']'` | | Array size / indexing |
 | `'(' ')' '{' '}' ';' ',' ':'` | | Punctuation |
 
-Class-related tokens: `CLASS` (`fasl`), `NEW` (`gedid`), `THIS` (`ana`), `'.'`, and
+Class-related tokens: `CLASS` (`fasl`), `NEW` (`gedid`), `THIS` (`ana`),
+`PUBLIC` (`makshoof`), `PRIVATE` (`serri`), `NULL_LITERAL` (`fady`), `'.'`, and
 `IDENTIFIER` when used as a class name or type.
