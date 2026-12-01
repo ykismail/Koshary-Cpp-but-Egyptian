@@ -1,0 +1,18 @@
+name: build-and-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install flex and bison
+        run: sudo apt-get update && sudo apt-get install -y flex bison
+      - name: Build (fails on grammar conflicts)
+        run: make
+      - name: Run tests
+        run: make test

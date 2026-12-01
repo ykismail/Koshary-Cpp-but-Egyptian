@@ -1,0 +1,15 @@
+# build output
+build/
+koshary
+koshary.exe
+*.o
+lex.yy.c
+*.tab.c
+*.tab.h
+*.output
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

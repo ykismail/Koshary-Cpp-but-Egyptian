@@ -1,0 +1,58 @@
+# Koshary 🍝 — Python, but Egyptian
+
+> CMP(N)403 Languages & Compilers project — Cairo University, Faculty of Engineering.
+
+A small C-style language with Egyptian Franco keywords (`law`, `gher_kda`, `toolma`, `fasl`...),
+built with Lex & Yacc.
+
+```
+fasl Point {
+    rakam x;
+    wala_haga move(rakam dx) { x = x + dx; }
+}
+Point p = gedid Point();
+law (p.x > 3) etba3("kebir"); gher_kda etba3("soghayar");
+```
+
+**Current phase:** Phase 1 — lexer (`src/lexer.l`) and parser (`src/parser.y`).
+The language (and a keyword glossary) is described in [`docs/language-spec.md`](docs/language-spec.md).
+
+## Setup
+
+Linux / WSL (recommended for Windows users):
+```bash
+sudo apt install flex bison build-essential
+```
+macOS: `brew install flex bison` (then make sure Homebrew's bison is first on your PATH).
+
+## Build and run
+```bash
+make                          # builds ./koshary
+./koshary tests/valid/08_classes.ksh
+make test                     # runs every test program
+make clean
+```
+The build fails if bison reports any shift/reduce or reduce/reduce conflict,
+so conflicts can't sneak into `main`.
+
+## Project layout
+```
+src/lexer.l          Lex specification (tokens)
+src/parser.y         Yacc grammar
+tests/valid/         .ksh programs that must parse
+tests/invalid/       .ksh programs that must be rejected
+docs/                language spec, project document material
+run_tests.sh         test runner used by `make test` and CI
+```
+
+## Team workflow
+1. Never push directly to `main`.
+2. Create a branch per feature: `git checkout -b feat/<name>`.
+3. Add a test program in `tests/valid/` or `tests/invalid/` for every grammar change.
+4. Run `make test` locally, then open a Pull Request. CI runs the same tests.
+5. Get one teammate's review, then merge.
+
+## Phase plan
+- **Phase 1 (week 11):** lexer + parser for all constructs, including classes and objects.
+- **Phase 2 (week 14):** symbol table, quadruple generation, syntax error recovery,
+  semantic analyzer, project document.
