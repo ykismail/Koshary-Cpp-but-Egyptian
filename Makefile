@@ -15,8 +15,8 @@ $(BUILD)/parser.tab.c $(BUILD)/parser.tab.h: src/parser.y | $(BUILD)
 $(BUILD)/lex.yy.c: src/lexer.l $(BUILD)/parser.tab.h | $(BUILD)
 	flex -o $(BUILD)/lex.yy.c src/lexer.l
 
-$(TARGET): $(BUILD)/parser.tab.c $(BUILD)/lex.yy.c src/messages.h
-	$(CC) $(CFLAGS) -I$(BUILD) -Isrc -o $@ $(filter %.c,$^)
+$(TARGET): $(BUILD)/parser.tab.c $(BUILD)/lex.yy.c
+	$(CC) $(CFLAGS) -I$(BUILD) -o $@ $(filter %.c,$^)
 
 test: $(TARGET)
 	./run_tests.sh

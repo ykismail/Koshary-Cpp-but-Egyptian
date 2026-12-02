@@ -19,7 +19,8 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
 ## Layout
 - `src/lexer.l` — tokens. Keywords map to English token names (`"law"` → `IF`).
 - `src/parser.y` — grammar. Token aliases (`%token IF "law"`) make error messages show Koshary words.
-- `src/messages.h` — all user-facing message wording (success, lexical/syntax/semantic error prefixes).
+- Message wording (success, lexical/syntax/semantic error prefixes) lives in the `%code provides` block
+  at the top of `src/parser.y`; bison copies it into `parser.tab.h`, so the lexer sees it too.
 - `tests/valid/`, `tests/invalid/` — numbered `.ksh` test programs (`NN_short_description.ksh`).
 - `docs/language-spec.md` — the language reference; also source material for the final project document.
 
@@ -27,7 +28,9 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
 - The grammar must stay at **zero conflicts**. Never "fix" a conflict by relying on bison's default resolution.
 - Every grammar or lexer change gets at least one new test in `tests/valid/` and/or `tests/invalid/`.
 - Keep `docs/language-spec.md` in sync with the grammar (glossary, syntax sections, token table).
-- Every error message must include the line number and the real reason, using the prefixes in `src/messages.h`.
+- Every error message must include the line number and the real reason, using the message macros in `src/parser.y`.
+- The submission is **only `src/lexer.l` and `src/parser.y`**: they must build on their own. Never add another
+  source or header file that they depend on.
 - Quadruple opcodes stay in **English** (`ADD`, `JMP`, `JZ`, ...) so they are easy to document and grade.
 - Keywords and Franco spelling are decided by the team; don't rename or add keywords without being asked.
 - Assignment is a statement, not an expression. `++`/`--`/`+=` etc. are also statements (usable in `lef` updates).

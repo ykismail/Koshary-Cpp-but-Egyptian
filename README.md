@@ -39,7 +39,6 @@ so conflicts can't sneak into `main`.
 ```
 src/lexer.l          Lex specification (tokens)
 src/parser.y         Yacc grammar
-src/messages.h       success / error message wording
 tests/valid/         .ksh programs that must parse
 tests/invalid/       .ksh programs that must be rejected
 docs/                language spec, project document material

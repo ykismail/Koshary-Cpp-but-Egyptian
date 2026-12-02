@@ -173,7 +173,7 @@ class) is a Phase 2 semantic check.
 | Syntax error | `Ya3ni eh ya coach? Fahemny (line L, near 'tok'): <reason>` |
 | Semantic error (Phase 2) | `Ghalat ya m3allem (line L): <reason>` |
 
-All messages are defined in `src/messages.h`.
+All messages are defined in one `%code provides` block at the top of `src/parser.y`.
 
 ## Tokens
 

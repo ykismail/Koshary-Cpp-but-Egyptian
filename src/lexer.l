@@ -6,8 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "parser.tab.h"
-#include "messages.h"
+#include "parser.tab.h"   /* token codes + message macros */
 
 void lex_error(const char *msg);
 %}

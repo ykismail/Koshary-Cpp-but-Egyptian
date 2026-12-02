@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "messages.h"
 
 extern int yylex(void);
 extern int yylineno;
@@ -21,6 +20,20 @@ int syntax_errors = 0;
 %}
 
 %define parse.error verbose
+
+/*
+ * User-facing messages. Change the wording here only; every message must still
+ * include the line number and the real reason for the error.
+ * "%code provides" copies this block into parser.tab.h, so the lexer gets it too
+ * and the project needs no extra header file.
+ */
+%code provides {
+#define SUCCESS_MESSAGE         "Tamam ya basha! Eshta w fol 3alek ✔"
+#define FAILURE_MESSAGE         "Mesh tamam ya basha ✘"
+#define LEXICAL_ERROR_PREFIX    "Harf gharib: eh dah ya negm?"
+#define SYNTAX_ERROR_PREFIX     "Ya3ni eh ya coach? Fahemny"
+#define SEMANTIC_ERROR_PREFIX   "Ghalat ya m3allem"       /* used from Phase 2 */
+}
 
 %union {
     int    ival;
