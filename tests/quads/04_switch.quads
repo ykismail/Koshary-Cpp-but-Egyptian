@@ -1,0 +1,38 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     ASSIGN           2                -                day             
+1     EQ               day              1                t0              
+2     JZ               t0               -                L1              
+3     PRINT            "one"            -                -               
+4     JMP              -                -                L0              
+5     JMP              -                -                L2              
+6     LABEL            -                -                L1              
+7     EQ               day              2                t1              
+8     JZ               t1               -                L3              
+9     LABEL            -                -                L2              
+10    JMP              -                -                L4              
+11    LABEL            -                -                L3              
+12    EQ               day              3                t2              
+13    JZ               t2               -                L5              
+14    LABEL            -                -                L4              
+15    LABEL            -                -                L6              
+16    LT               day              5                t3              
+17    JZ               t3               -                L7              
+18    ADD              day              1                day             
+19    JMP              -                -                L7              
+20    JMP              -                -                L6              
+21    LABEL            -                -                L7              
+22    PRINT            "two or three"   -                -               
+23    JMP              -                -                L8              
+24    LABEL            -                -                L5              
+25    LABEL            -                -                L8              
+26    PRINT            "other"          -                -               
+27    LABEL            -                -                L0              
+28    ASSIGN           'a'              -                g               
+29    EQ               g                'a'              t4              
+30    JZ               t4               -                L10             
+31    PRINT            1                -                -               
+32    JMP              -                -                L9              
+33    LABEL            -                -                L10             
+34    LABEL            -                -                L9              
+

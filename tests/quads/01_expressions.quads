@@ -1,0 +1,32 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     ASSIGN           2                -                a               
+1     ASSIGN           3                -                b               
+2     MUL              b                4                t0              
+3     ADD              a                t0               t1              
+4     SUB              a                b                t2              
+5     DIV              t2               2                t3              
+6     MOD              t3               3                t4              
+7     SUB              t1               t4               t5              
+8     ASSIGN           t5               -                c               
+9     NEG              a                -                t6              
+10    ASSIGN           t6               -                c               
+11    GT               a                1                t7              
+12    EQ               b                0                t8              
+13    LE               c                1                t9              
+14    OR               t8               t9               t10             
+15    NOT              t10              -                t11             
+16    AND              t7               t11              t12             
+17    ASSIGN           t12              -                ok              
+18    NE               a                b                t13             
+19    ASSIGN           t13              -                r               
+20    GE               a                b                t14             
+21    LT               a                b                t15             
+22    AND              t14              t15              t16             
+23    NOT              r                -                t17             
+24    OR               t16              t17              t18             
+25    ASSIGN           t18              -                r               
+26    PRINT            c                -                -               
+27    PRINT            ok               -                -               
+28    PRINT            r                -                -               
+

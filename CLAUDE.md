@@ -22,6 +22,11 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
 - Message wording (success, lexical/syntax/semantic error prefixes) lives in the `%code provides` block
   at the top of `src/parser.y`; bison copies it into `parser.tab.h`, so the lexer sees it too.
 - `tests/valid/`, `tests/invalid/` — numbered `.ksh` test programs (`NN_short_description.ksh`).
+- `tests/quads/` — `NN_name.ksh` plus `NN_name.quads`, the exact QUADRUPLES section it must print.
+  After changing quad generation on purpose, check the new output by hand before updating a `.quads` file.
+- Quad layout and helpers (`gen_binary`, `gen_store`, control-flow stack, ...) are documented in the
+  `[SEIF] Quadruple generation helpers` block of `src/parser.y`; the opcode table is in
+  `docs/report-seif-quadruples.md`.
 - `docs/language-spec.md` — the language reference; also source material for the final project document.
 
 ## Rules

@@ -1,0 +1,12 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     ARR_STORE        0                1                scores          
+1     ASSIGN           -                -                t               
+2     ASSIGN           1.5              -                q               
+3     INT_TO_FLOAT     1                -                t0              
+4     EQ               q                t0               t1              
+5     JZ               t1               -                L1              
+6     PRINT            q                -                -               
+7     LABEL            -                -                L1              
+8     LABEL            -                -                L0              
+
