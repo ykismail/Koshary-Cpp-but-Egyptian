@@ -21,4 +21,5 @@ fasl Team {
 }
 Team t = gedid Team();
 t.scores[2] = 7;
+fasl Point { rakam x, y; }
 Point pts[3];
