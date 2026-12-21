@@ -1,0 +1,14 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     ASSIGN           10               -                x               
+1     ADD              x                2                x               
+2     SUB              x                3                x               
+3     MUL              x                4                x               
+4     DIV              x                5                x               
+5     MOD              x                6                x               
+6     ADD              x                1                x               
+7     SUB              x                1                x               
+8     ADD              x                1                x               
+9     SUB              x                1                x               
+10    PRINT            x                -                -               
+

@@ -1,0 +1,22 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     ARR_STORE        4                0                nums            
+1     ARR_STORE        5                1                nums            
+2     ARR_STORE        6                2                nums            
+3     ASSIGN           1                -                i               
+4     ARR_LOAD         nums             0                t0              
+5     ADD              i                1                t1              
+6     ARR_LOAD         nums             t1               t2              
+7     ADD              t0               t2               t3              
+8     ARR_STORE        t3               i                nums            
+9     ARR_LOAD         nums             2                t4              
+10    ADD              t4               7                t5              
+11    ARR_STORE        t5               2                nums            
+12    ARR_LOAD         nums             0                t6              
+13    ADD              t6               1                t7              
+14    ARR_STORE        t7               0                nums            
+15    INPUT            -                -                t8              
+16    ARR_STORE        t8               1                nums            
+17    ARR_LOAD         nums             2                t9              
+18    PRINT            t9               -                -               
+

@@ -205,6 +205,280 @@ void print_quads(void) {
     }
 }
 
+/* ============================================================================
+ * [SEIF] Quadruple generation helpers for the core (non-class) language
+ *
+ * Quad layout used by every helper below (unused fields print as "-"):
+ *   arithmetic / relational / logical   OP     a      b      t      t = a OP b
+ *   unary                               NEG/NOT a     -      t
+ *   copy                                ASSIGN v      -      x      x = v
+ *   arrays                              ARR_LOAD  arr  idx   t      t = arr[idx]
+ *                                       ARR_STORE v    idx   arr    arr[idx] = v
+ *   jumps / labels (target in RESULT)   LABEL - - L,  JMP - - L,  JZ c - L
+ *   calls                               PARAM v - -,  CALL f n t (t = "-" for void)
+ *   functions                           FUNC_BEGIN f - -,  FUNC_END f - -,  RET [v] - -
+ *   I/O                                 PRINT v - -,  INPUT - - x
+ *   conversion (bonus)                  INT_TO_FLOAT v - t
+ *
+ * Jumps target symbolic labels (LABEL rows), so no quad index ever needs to be
+ * backpatched; the control-flow stack below remembers the open labels instead.
+ * ============================================================================ */
+
+ExprInfo make_expr(DataType type, const char *class_name, const char *place, int line);
+
+/* ---------- Control-flow stack: loop/switch labels for khalas & kammel ---------- */
+typedef enum { CF_LOOP, CF_SWITCH } CtrlKind;
+
+typedef struct CtrlFrame {
+    CtrlKind kind;
+    char    *l_start;     /* loops: top of the loop (condition, or body for kamel) */
+    char    *l_cont;      /* loops: `kammel` target */
+    char    *l_body;      /* lef: first quad of the body */
+    char    *l_end;       /* `khalas` target: first quad after the statement */
+    char    *sw_value;    /* hasab: place holding the tested value */
+    DataType sw_type;     /* hasab: type of the tested value */
+    char    *sw_next;     /* hasab: label of the next law_kan test, if pending */
+    int      sw_has_body; /* hasab: a clause body has been emitted (fallthrough) */
+} CtrlFrame;
+
+static CtrlFrame *ctrl_stack = NULL;
+static int        ctrl_top   = 0;
+static int        ctrl_cap   = 0;
+
+/* Returns the index of the new frame. Grammar actions keep that index in a
+ * mid-rule value rather than a pointer, because the stack may be reallocated. */
+static int ctrl_push(CtrlKind kind) {
+    if (ctrl_top == ctrl_cap) {
+        ctrl_cap = ctrl_cap ? ctrl_cap * 2 : 16;
+        ctrl_stack = (CtrlFrame *)realloc(ctrl_stack, (size_t)ctrl_cap * sizeof(CtrlFrame));
+        if (!ctrl_stack) {
+            fprintf(stderr, "Fatal: out of memory\n");
+            exit(3);
+        }
+    }
+    memset(&ctrl_stack[ctrl_top], 0, sizeof(CtrlFrame));
+    ctrl_stack[ctrl_top].kind = kind;
+    return ctrl_top++;
+}
+
+/* Close the frame at `index` (and anything a syntax error left open above it). */
+static void ctrl_pop_to(int index) {
+    if (index >= 0 && index < ctrl_top) ctrl_top = index;
+}
+
+static CtrlFrame *ctrl_at(int index) {
+    return (index >= 0 && index < ctrl_top) ? &ctrl_stack[index] : NULL;
+}
+
+/* Innermost loop (want_loop_only) or innermost loop-or-switch frame. */
+static CtrlFrame *ctrl_innermost(int want_loop_only) {
+    for (int i = ctrl_top - 1; i >= 0; i--) {
+        if (!want_loop_only || ctrl_stack[i].kind == CF_LOOP) return &ctrl_stack[i];
+    }
+    return NULL;
+}
+
+static void emit_label(const char *label) {
+    emit("LABEL", NULL, NULL, label);
+}
+
+static void emit_jump(const char *label) {
+    emit("JMP", NULL, NULL, label);
+}
+
+/* `khalas` leaves the innermost loop or hasab; `kammel` restarts the innermost
+ * loop. Outside a loop nothing is emitted ([YOUSSEF] reports that error). */
+static void gen_break(void) {
+    CtrlFrame *f = ctrl_innermost(0);
+    if (f) emit_jump(f->l_end);
+}
+
+static void gen_continue(void) {
+    CtrlFrame *f = ctrl_innermost(1);
+    if (f) emit_jump(f->l_cont);
+}
+
+static const char *coerce_place(const ExprInfo *e, DataType target);
+
+/* Start of a `law_kan v:` clause (case_label != NULL) or of `ay_haga:` (NULL).
+ * Each test jumps to the next test when it fails; a body that runs to its end
+ * falls through to the next body, skipping that clause's test. */
+static void gen_switch_clause(const ExprInfo *case_label) {
+    CtrlFrame *f = NULL;
+    for (int i = ctrl_top - 1; i >= 0 && !f; i--)
+        if (ctrl_stack[i].kind == CF_SWITCH) f = &ctrl_stack[i];
+    if (!f) return;
+
+    char *fall = NULL;
+    if (f->sw_has_body) {
+        fall = new_label();
+        emit_jump(fall);
+    }
+    if (f->sw_next) {
+        emit_label(f->sw_next);
+        f->sw_next = NULL;
+    }
+    if (case_label) {
+        const char *case_value = coerce_place(case_label, f->sw_type);
+        char *t = new_temp();
+        emit("EQ", f->sw_value, case_value, t);
+        f->sw_next = new_label();
+        emit("JZ", t, NULL, f->sw_next);
+    }
+    if (fall) emit_label(fall);
+    f->sw_has_body = 1;
+}
+
+/* ---------- Array element references ----------
+ * `a[i]` cannot be loaded when it is reduced, because it may be the target of
+ * an assignment. The element reference keeps the array in `place` and the
+ * index place in `sval` (unused for non-literal expressions) until the context
+ * is known: as a value it becomes ARR_LOAD, as a target ARR_STORE. */
+static int is_elem_ref(const ExprInfo *e) {
+    return e->sval != NULL && !e->is_const_val;
+}
+
+static ExprInfo to_rvalue(ExprInfo e) {
+    if (is_elem_ref(&e)) {
+        char *t = new_temp();
+        emit("ARR_LOAD", e.place, e.sval, t);
+        e.place = t;
+        e.sval = NULL;
+        e.is_lvalue = 0;
+    }
+    return e;
+}
+
+/* ---------- Implicit int -> float conversion (bonus) ---------- */
+static const char *coerce_place(const ExprInfo *e, DataType target) {
+    if (target == TYPE_FLOAT && e->type == TYPE_INT && !e->is_array && e->place) {
+        char *t = new_temp();
+        emit("INT_TO_FLOAT", e->place, NULL, t);
+        return t;
+    }
+    return e->place;
+}
+
+/* ---------- Expressions ---------- */
+typedef enum { BIN_ARITH, BIN_MOD, BIN_REL, BIN_LOGIC } BinKind;
+
+static ExprInfo gen_binary(const char *op, BinKind kind, ExprInfo a, ExprInfo b, int line) {
+    const char *pa = a.place, *pb = b.place;
+    DataType result = a.type;
+
+    if (kind == BIN_ARITH || kind == BIN_REL) {
+        if (a.type == TYPE_INT && b.type == TYPE_FLOAT) {
+            pa = coerce_place(&a, TYPE_FLOAT);
+            result = TYPE_FLOAT;
+        } else if (a.type == TYPE_FLOAT && b.type == TYPE_INT) {
+            pb = coerce_place(&b, TYPE_FLOAT);
+            result = TYPE_FLOAT;
+        }
+    }
+    if (kind == BIN_MOD) result = TYPE_INT;
+    if (kind == BIN_REL || kind == BIN_LOGIC) result = TYPE_BOOL;
+
+    char *t = new_temp();
+    emit(op, pa, pb, t);
+    return make_expr(result, NULL, t, line);
+}
+
+static ExprInfo gen_unary(const char *op, ExprInfo a, DataType result, int line) {
+    char *t = new_temp();
+    emit(op, a.place, NULL, t);
+    return make_expr(result, NULL, t, line);
+}
+
+/* ---------- Stores: `=`, compound assignment, ++/--, edini ----------
+ * Attribute targets (obj.attr, obj.arr[i]) are left to [YASSIN]'s SET_ATTR
+ * quads. A bare attribute name inside a method is stored like a variable. */
+/* Code runs at the top level and inside function, method and constructor
+ * bodies; a declaration directly in a fasl body declares attributes instead. */
+static int in_code_context(void) {
+    return current_class == NULL || current_func != NULL;
+}
+
+static int is_attr_target(const ExprInfo *e) {
+    return e->member_name != NULL || (is_elem_ref(e) && e->base_obj != NULL);
+}
+
+static void gen_store(ExprInfo lhs, ExprInfo rhs) {
+    if (is_attr_target(&lhs)) return;
+    const char *v = coerce_place(&rhs, lhs.type);
+    if (is_elem_ref(&lhs))
+        emit("ARR_STORE", v, lhs.sval, lhs.place);
+    else
+        emit("ASSIGN", v, NULL, lhs.place);
+}
+
+/* x op= v  ->  OP x v x          a[i] op= v  ->  ARR_LOAD, OP, ARR_STORE */
+static void gen_compound(const char *op, ExprInfo lhs, ExprInfo rhs) {
+    if (is_attr_target(&lhs)) return;
+    ExprInfo cur = to_rvalue(lhs);
+    const char *v = (strcmp(op, "MOD") == 0) ? rhs.place : coerce_place(&rhs, lhs.type);
+    if (is_elem_ref(&lhs)) {
+        char *t = new_temp();
+        emit(op, cur.place, v, t);
+        emit("ARR_STORE", t, lhs.sval, lhs.place);
+    } else {
+        emit(op, cur.place, v, lhs.place);
+    }
+}
+
+static void gen_step(const char *op, ExprInfo lhs) {
+    ExprInfo one = (lhs.type == TYPE_FLOAT)
+                   ? make_expr(TYPE_FLOAT, NULL, "1.0", lhs.line)
+                   : make_expr(TYPE_INT, NULL, "1", lhs.line);
+    one.is_const_val = 1;
+    gen_compound(op, lhs, one);
+}
+
+static void gen_input(ExprInfo target) {
+    if (is_attr_target(&target)) return;
+    if (is_elem_ref(&target)) {
+        char *t = new_temp();
+        emit("INPUT", NULL, NULL, t);
+        emit("ARR_STORE", t, target.sval, target.place);
+    } else {
+        emit("INPUT", NULL, NULL, target.place);
+    }
+}
+
+/* ---------- Function calls: PARAM per argument, then CALL ---------- */
+static char *gen_call(const char *name, Symbol *fn, ArgList *args) {
+    int n = args ? args->count : 0;
+    const char **places = n ? (const char **)xcalloc((size_t)n, sizeof(char *)) : NULL;
+
+    /* Arguments are already evaluated; convert them to the parameter types
+     * first, so every PARAM row of one call is contiguous. */
+    ParamInfo *p = (fn && (fn->kind == SYM_FUNC || fn->kind == SYM_METHOD ||
+                           fn->kind == SYM_CTOR)) ? fn->params : NULL;
+    int i = 0;
+    for (ArgNode *a = args ? args->head : NULL; a; a = a->next, i++) {
+        places[i] = (p && !p->is_array) ? coerce_place(&a->info, p->type.kind) : a->info.place;
+        if (p) p = p->next;
+    }
+    for (i = 0; i < n; i++) emit("PARAM", places[i], NULL, NULL);
+    free(places);
+
+    char count[16];
+    snprintf(count, sizeof(count), "%d", n);
+    int returns_value = !(fn && fn->type.kind == TYPE_VOID && !fn->type.is_array);
+    char *t = returns_value ? new_temp() : NULL;
+    emit("CALL", name, count, t);
+    return t;
+}
+
+/* `rag3 v` converts v to the enclosing function's kasr return type. */
+static void gen_return(ExprInfo *value) {
+    const char *v = NULL;
+    if (value) {
+        Symbol *fn = current_func;
+        v = (fn && !fn->type.is_array) ? coerce_place(value, fn->type.kind) : value->place;
+    }
+    emit("RET", v, NULL, NULL);
+}
+
 /* ---------- String helpers ---------- */
 const char *datatype_str(DataType kind) {
     switch (kind) {
@@ -870,6 +1144,7 @@ void record_lex_error(int line, const char *message);
 %type <slist> var_decl
 %type <einfo> expr postfix_expr literal case_label expr_opt
 %type <alist> arg_list arg_list_opt
+%type <sval>  if_head
 
 /* ---------- precedence (lowest first) ---------- */
 %nonassoc LOWER_THAN_ELSE
@@ -957,6 +1232,9 @@ decl_item
     | IDENTIFIER '=' expr {
         $$ = decl_item_create($1, @1.first_line, 0, 0, 1, $3, NULL);
         bind_decl_symbol($$);
+        /* [SEIF]: attribute initializers in a fasl body are left to [YASSIN] */
+        if (in_code_context())
+            emit("ASSIGN", coerce_place(&$3, pending_decl_type.kind), NULL, $1);
     }
     | IDENTIFIER '[' INT_LITERAL ']' {
         $$ = decl_item_create($1, @1.first_line, 1, $3, 0,
@@ -967,6 +1245,13 @@ decl_item
         $$ = decl_item_create($1, @1.first_line, 1, $3, 1,
                               make_expr(TYPE_UNKNOWN, NULL, NULL, @1.first_line), $7);
         bind_decl_symbol($$);
+        /* [SEIF]: one ARR_STORE per initial value, at indexes 0, 1, ... */
+        int k = 0;
+        for (ArgNode *a = ($7 && in_code_context()) ? $7->head : NULL; a; a = a->next, k++) {
+            char idx[16];
+            snprintf(idx, sizeof(idx), "%d", k);
+            emit("ARR_STORE", coerce_place(&a->info, pending_decl_type.kind), idx, $1);
+        }
     }
     ;
 
@@ -977,6 +1262,7 @@ const_decl
         Symbol *s = sym_insert(current_scope, $3, SYM_CONST, $2, @3.first_line);
         s->is_const = 1;
         sym_mark_init(s);
+        emit("ASSIGN", coerce_place(&$5, $2.kind), NULL, $3);
     }
     ;
 
@@ -986,12 +1272,12 @@ func_decl
     : type IDENTIFIER '('
       {
           /* [YOUSSEF]: check duplicate function in current scope */
-          /* [SEIF]: emit FUNC_BEGIN */
           sym_begin_func($2, $1, @2.first_line, 0, ACCESS_DEFAULT);
+          emit("FUNC_BEGIN", $2, NULL, NULL);                 /* [SEIF] */
       }
       param_list_opt ')' block
       {
-          /* [SEIF]: emit FUNC_END */
+          emit("FUNC_END", $2, NULL, NULL);                   /* [SEIF] */
           sym_end_func();
       }
     ;
@@ -1087,13 +1373,16 @@ statement
     | repeat_stmt
     | for_stmt
     | switch_stmt
-    | BREAK ';'                                 /* [YOUSSEF] loop/switch check; [SEIF] JMP */
-    | CONTINUE ';'                              /* [YOUSSEF] loop check; [SEIF] JMP */
-    | RETURN ';'                                /* [YOUSSEF] func/void check; [SEIF] RET */
-    | RETURN expr ';'                           /* [YOUSSEF] func/ret-type check; [SEIF] RET */
-    | PRINT '(' expr ')' ';'                    /* [SEIF] PRINT quad */
+    | BREAK ';'          { gen_break(); }       /* [YOUSSEF] loop/switch check; [SEIF] JMP */
+    | CONTINUE ';'       { gen_continue(); }    /* [YOUSSEF] loop check; [SEIF] JMP */
+    | RETURN ';'         { gen_return(NULL); }  /* [YOUSSEF] func/void check; [SEIF] RET */
+    | RETURN expr ';'    { gen_return(&$2); }   /* [YOUSSEF] func/ret-type check; [SEIF] RET */
+    | PRINT '(' expr ')' ';' {                  /* [SEIF] PRINT quad */
+        emit("PRINT", $3.place, NULL, NULL);
+    }
     | INPUT '(' postfix_expr ')' ';' {          /* [YOUSSEF] lvalue check; [SEIF] INPUT quad */
         if ($3.sym) sym_mark_init((Symbol *)$3.sym);
+        gen_input($3);
     }
     | ';'                                       /* empty statement */
     ;
@@ -1111,57 +1400,166 @@ stmt_list
 assignment
     : postfix_expr '=' expr {
         if ($1.sym) sym_mark_init((Symbol *)$1.sym);
+        gen_store($1, $3);
     }
     | postfix_expr ADD_ASSIGN expr {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_compound("ADD", $1, $3);
     }
     | postfix_expr SUB_ASSIGN expr {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_compound("SUB", $1, $3);
     }
     | postfix_expr MUL_ASSIGN expr {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_compound("MUL", $1, $3);
     }
     | postfix_expr DIV_ASSIGN expr {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_compound("DIV", $1, $3);
     }
     | postfix_expr MOD_ASSIGN expr {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_compound("MOD", $1, $3);
     }
     | postfix_expr INC {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_step("ADD", $1);
     }
     | postfix_expr DEC {
         if ($1.sym) { sym_mark_used((Symbol *)$1.sym); sym_mark_init((Symbol *)$1.sym); }
+        gen_step("SUB", $1);
     }
     | INC postfix_expr {
         if ($2.sym) { sym_mark_used((Symbol *)$2.sym); sym_mark_init((Symbol *)$2.sym); }
+        gen_step("ADD", $2);
     }
     | DEC postfix_expr {
         if ($2.sym) { sym_mark_used((Symbol *)$2.sym); sym_mark_init((Symbol *)$2.sym); }
+        gen_step("SUB", $2);
+    }
+    ;
+
+/* [SEIF]: control-flow quads.
+ *   law (c) S             c; JZ c Lelse; S; LABEL Lelse
+ *   law (c) S gher_kda T  c; JZ c Lelse; S; JMP Lend; LABEL Lelse; T; LABEL Lend
+ * if_head is shared by both forms so they still differ only at gher_kda. */
+if_head
+    : IF '(' expr ')' {
+        $$ = new_label();
+        emit("JZ", $3.place, NULL, $$);
     }
     ;
 
 if_stmt
-    : IF '(' expr ')' statement %prec LOWER_THAN_ELSE
-    | IF '(' expr ')' statement ELSE statement
+    : if_head statement %prec LOWER_THAN_ELSE {
+        emit_label($1);
+    }
+    | if_head statement ELSE {
+        $<sval>$ = new_label();
+        emit_jump($<sval>$);
+        emit_label($1);
+      }
+      statement {
+        emit_label($<sval>4);
+      }
     ;
 
+/* LABEL Lstart; c; JZ c Lend; S; JMP Lstart; LABEL Lend   (kammel -> Lstart) */
 while_stmt
-    : WHILE '(' expr ')' { push_aux_scope(SCOPE_LOOP, "while"); }
-      statement
-      { scope_pop(); }
+    : WHILE {
+        $<sval>$ = new_label();
+        emit_label($<sval>$);
+      }
+      '(' expr ')' {
+        push_aux_scope(SCOPE_LOOP, "while");
+        $<ival>$ = ctrl_push(CF_LOOP);
+        CtrlFrame *f = ctrl_at($<ival>$);
+        f->l_start = f->l_cont = $<sval>2;
+        f->l_end = new_label();
+        emit("JZ", $4.place, NULL, f->l_end);
+      }
+      statement {
+        CtrlFrame *f = ctrl_at($<ival>6);
+        if (f) {
+            emit_jump(f->l_start);
+            emit_label(f->l_end);
+        }
+        ctrl_pop_to($<ival>6);
+        scope_pop();
+      }
     ;
 
+/* LABEL Lstart; S; LABEL Lcont; c; JZ c Lstart; LABEL Lend
+ * (repeat S until c is true; kammel -> Lcont, which re-tests c) */
 repeat_stmt
-    : REPEAT { push_aux_scope(SCOPE_LOOP, "repeat"); }
-      statement UNTIL '(' expr ')' ';'
-      { scope_pop(); }
+    : REPEAT {
+        push_aux_scope(SCOPE_LOOP, "repeat");
+        $<ival>$ = ctrl_push(CF_LOOP);
+        CtrlFrame *f = ctrl_at($<ival>$);
+        f->l_start = new_label();
+        f->l_cont  = new_label();
+        f->l_end   = new_label();
+        emit_label(f->l_start);
+      }
+      statement UNTIL {
+        CtrlFrame *f = ctrl_at($<ival>2);
+        if (f) emit_label(f->l_cont);
+      }
+      '(' expr ')' ';' {
+        CtrlFrame *f = ctrl_at($<ival>2);
+        if (f) {
+            emit("JZ", $7.place, NULL, f->l_start);
+            emit_label(f->l_end);
+        }
+        ctrl_pop_to($<ival>2);
+        scope_pop();
+      }
     ;
 
+/* init; LABEL Lcond; c; JZ c Lend; JMP Lbody; LABEL Lcont; update; JMP Lcond;
+ * LABEL Lbody; S; JMP Lcont; LABEL Lend
+ * The update is parsed before the body, so the body jumps back to it.
+ * An empty condition loops forever (no JZ). kammel -> Lcont (the update). */
 for_stmt
-    : FOR '(' { push_aux_scope(SCOPE_LOOP, "for"); }
-      for_init ';' expr_opt ';' for_update ')' statement
-      { scope_pop(); }
+    : FOR '(' {
+        push_aux_scope(SCOPE_LOOP, "for");
+        $<ival>$ = ctrl_push(CF_LOOP);
+      }
+      for_init ';' {
+        CtrlFrame *f = ctrl_at($<ival>3);
+        if (f) {
+            f->l_start = new_label();
+            emit_label(f->l_start);
+        }
+      }
+      expr_opt ';' {
+        CtrlFrame *f = ctrl_at($<ival>3);
+        if (f) {
+            f->l_end  = new_label();
+            f->l_body = new_label();
+            f->l_cont = new_label();
+            if ($7.place) emit("JZ", $7.place, NULL, f->l_end);
+            emit_jump(f->l_body);
+            emit_label(f->l_cont);
+        }
+      }
+      for_update ')' {
+        CtrlFrame *f = ctrl_at($<ival>3);
+        if (f) {
+            emit_jump(f->l_start);
+            emit_label(f->l_body);
+        }
+      }
+      statement {
+        CtrlFrame *f = ctrl_at($<ival>3);
+        if (f) {
+            emit_jump(f->l_cont);
+            emit_label(f->l_end);
+        }
+        ctrl_pop_to($<ival>3);
+        scope_pop();
+      }
     ;
 
 for_init
@@ -1172,6 +1570,7 @@ for_init
                                ($1.kind == TYPE_OBJECT) ? SYM_OBJECT : SYM_VAR,
                                $1, @2.first_line);
         sym_mark_init(s);
+        emit("ASSIGN", coerce_place(&$4, $1.kind), NULL, $2);   /* [SEIF] */
     }
     ;
 
@@ -1185,10 +1584,28 @@ expr_opt
     | expr          { $$ = $1; }
     ;
 
+/* [SEIF]: v; then per clause (see gen_switch_clause)
+ *   law_kan k:  [JMP Lfall]; [LABEL Ltest]; EQ v k t; JZ t Lnext; [LABEL Lfall]; body
+ *   ay_haga:    [JMP Lfall]; [LABEL Ltest]; [LABEL Lfall]; body
+ * and finally [LABEL Lnext]; LABEL Lend.  khalas -> Lend. */
 switch_stmt
-    : SWITCH '(' expr ')' '{' { push_aux_scope(SCOPE_SWITCH, "switch"); }
-      case_list default_opt '}'
-      { scope_pop(); }
+    : SWITCH '(' expr ')' '{' {
+        push_aux_scope(SCOPE_SWITCH, "switch");
+        $<ival>$ = ctrl_push(CF_SWITCH);
+        CtrlFrame *f = ctrl_at($<ival>$);
+        f->l_end    = new_label();
+        f->sw_value = xstrdup($3.place);
+        f->sw_type  = $3.type;
+      }
+      case_list default_opt '}' {
+        CtrlFrame *f = ctrl_at($<ival>6);
+        if (f) {
+            if (f->sw_next) emit_label(f->sw_next);
+            emit_label(f->l_end);
+        }
+        ctrl_pop_to($<ival>6);
+        scope_pop();
+      }
     ;
 
 case_list
@@ -1197,7 +1614,7 @@ case_list
     ;
 
 case_clause
-    : CASE case_label ':' stmt_list
+    : CASE case_label ':' { gen_switch_clause(&$2); } stmt_list
     ;
 
 case_label
@@ -1227,7 +1644,7 @@ case_label
 
 default_opt
     : /* empty */
-    | DEFAULT ':' stmt_list
+    | DEFAULT ':' { gen_switch_clause(NULL); } stmt_list
     ;
 
 /* ================= expressions ================= */
@@ -1235,25 +1652,25 @@ default_opt
 /* [SEIF]: emit binary/unary quads & propagate $$.place.
  * [YOUSSEF]: operand type checking & constant div-by-zero checks. */
 expr
-    : expr OR  expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr AND expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr EQ  expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr NE  expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr '<' expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr '>' expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr LE  expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr GE  expr         { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
-    | expr '+' expr         { $$ = make_expr($1.type, NULL, NULL, yylineno); }
-    | expr '-' expr         { $$ = make_expr($1.type, NULL, NULL, yylineno); }
-    | expr '*' expr         { $$ = make_expr($1.type, NULL, NULL, yylineno); }
-    | expr '/' expr         { $$ = make_expr($1.type, NULL, NULL, yylineno); }
-    | expr '%' expr         { $$ = make_expr(TYPE_INT, NULL, NULL, yylineno); }
-    | '-' expr %prec UMINUS { $$ = make_expr($2.type, NULL, NULL, yylineno); }
-    | '!' expr              { $$ = make_expr(TYPE_BOOL, NULL, NULL, yylineno); }
+    : expr OR  expr         { $$ = gen_binary("OR",  BIN_LOGIC, $1, $3, yylineno); }
+    | expr AND expr         { $$ = gen_binary("AND", BIN_LOGIC, $1, $3, yylineno); }
+    | expr EQ  expr         { $$ = gen_binary("EQ",  BIN_REL,   $1, $3, yylineno); }
+    | expr NE  expr         { $$ = gen_binary("NE",  BIN_REL,   $1, $3, yylineno); }
+    | expr '<' expr         { $$ = gen_binary("LT",  BIN_REL,   $1, $3, yylineno); }
+    | expr '>' expr         { $$ = gen_binary("GT",  BIN_REL,   $1, $3, yylineno); }
+    | expr LE  expr         { $$ = gen_binary("LE",  BIN_REL,   $1, $3, yylineno); }
+    | expr GE  expr         { $$ = gen_binary("GE",  BIN_REL,   $1, $3, yylineno); }
+    | expr '+' expr         { $$ = gen_binary("ADD", BIN_ARITH, $1, $3, yylineno); }
+    | expr '-' expr         { $$ = gen_binary("SUB", BIN_ARITH, $1, $3, yylineno); }
+    | expr '*' expr         { $$ = gen_binary("MUL", BIN_ARITH, $1, $3, yylineno); }
+    | expr '/' expr         { $$ = gen_binary("DIV", BIN_ARITH, $1, $3, yylineno); }
+    | expr '%' expr         { $$ = gen_binary("MOD", BIN_MOD,   $1, $3, yylineno); }
+    | '-' expr %prec UMINUS { $$ = gen_unary("NEG", $2, $2.type,   yylineno); }
+    | '!' expr              { $$ = gen_unary("NOT", $2, TYPE_BOOL, yylineno); }
     | postfix_expr {
         /* Mark symbol read/used only when postfix_expr is evaluated as a value. */
         if ($1.sym) sym_mark_used((Symbol *)$1.sym);
-        $$ = $1;
+        $$ = to_rvalue($1);   /* [SEIF]: a[i] read -> ARR_LOAD */
     }
     | literal               { $$ = $1; }
     | '(' expr ')'          { $$ = $2; }
@@ -1302,9 +1719,11 @@ postfix_expr
             $$ = make_expr(TYPE_UNKNOWN, NULL, $1, yylineno);
         }
         $$.is_lvalue = 0;
+        $$.place = gen_call($1, fn, $3);   /* [SEIF]: result temp, NULL for wala_haga */
     }
     | postfix_expr '.' IDENTIFIER {
         /* [YASSIN]: check undeclared obj/attr + serri access + GET_ATTR quad */
+        $1 = to_rvalue($1);   /* [SEIF]: pts[i].x loads pts[i] first */
         if ($1.sym) sym_mark_used((Symbol *)$1.sym);
         Symbol *mem = ($1.type == TYPE_OBJECT && $1.class_name)
                       ? sym_lookup_member($1.class_name, $3)
@@ -1322,6 +1741,7 @@ postfix_expr
     }
     | postfix_expr '.' IDENTIFIER '(' arg_list_opt ')' {
         /* [YASSIN]: check undeclared obj/method + arg count/types + CALL_METHOD quad */
+        $1 = to_rvalue($1);   /* [SEIF]: pts[i].m() loads pts[i] first */
         if ($1.sym) sym_mark_used((Symbol *)$1.sym);
         Symbol *mem = ($1.type == TYPE_OBJECT && $1.class_name)
                       ? sym_lookup_member($1.class_name, $3)
@@ -1341,10 +1761,15 @@ postfix_expr
         /* [YOUSSEF]: verify array type & int index. [SEIF]: emit ARR_LOAD/store info. */
         /* Defer the read until expr or a read-modify-write action, just
          * as for a scalar. The index expression has its own read tracking. */
+        $1 = to_rvalue($1);   /* [SEIF]: never drop an index (a[i][j] is not 1-D) */
         $$ = make_expr($1.type, $1.class_name, $1.place, yylineno);
         $$.is_array = 0;
         $$.sym = $1.sym;
         $$.is_lvalue = 1;
+        /* [SEIF]: index place (see is_elem_ref); base_obj marks an element of an
+         * attribute array (t.scores[i]), whose stores belong to [YASSIN]. */
+        $$.sval = xstrdup($3.place ? $3.place : "-");
+        $$.base_obj = xstrdup($1.base_obj);
     }
     ;
 

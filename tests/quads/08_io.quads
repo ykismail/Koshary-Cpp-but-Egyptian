@@ -1,0 +1,9 @@
+#     OP               ARG1             ARG2             RESULT          
+-------------------------------------------------------------------------
+0     INPUT            -                -                n               
+1     INPUT            -                -                name            
+2     MUL              n                2                t0              
+3     PRINT            t0               -                -               
+4     PRINT            "ahlan ya "      -                -               
+5     PRINT            name             -                -               
+
