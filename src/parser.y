@@ -1,4 +1,4 @@
-%{
+%code {
 /*
  * Koshary - Parser (CMP(N)403)
  *
@@ -29,44 +29,6 @@ int syntax_errors = 0;
 /* ============================================================================
  * [PETER] Symbol Table, Scope & Driver Data Structures
  * ============================================================================ */
-
-typedef struct ParamInfo {
-    char             *name;
-    TypeInfo          type;
-    int               is_array;
-    struct ParamInfo *next;
-} ParamInfo;
-
-typedef struct Scope Scope;
-
-typedef struct Symbol {
-    char          *name;
-    SymKind        kind;
-    TypeInfo       type;
-    int            scope_id;
-    int            line_decl;
-    int            is_const;
-    int            is_initialized;
-    int            is_used;
-    int            is_param;
-    int            array_size;     /* >0 for fixed array, -1 for unsized param */
-    AccessMod      access;         /* ACCESS_DEFAULT / PUBLIC / PRIVATE */
-    ParamInfo     *params;         /* SYM_FUNC / SYM_METHOD / SYM_CTOR */
-    int            param_count;
-    Scope         *member_scope;   /* SYM_CLASS -> scope holding attrs/methods/ctors */
-    struct Symbol *next;
-} Symbol;
-
-struct Scope {
-    int           id;
-    ScopeKind     kind;
-    char         *name;
-    int           depth;
-    Scope        *parent;
-    Symbol       *symbols;
-    Symbol       *symbols_tail;
-    struct Scope *next_all;        /* preserves every scope for print_symtab() */
-};
 
 /* ---------- Diagnostic collector ([YOUSSEF] / shared) ---------- */
 typedef struct DiagMsg {
@@ -108,9 +70,8 @@ static int     class_top        = 0;
 static Symbol *current_class    = NULL;
 static Symbol *current_func     = NULL;
 
-static int     reuse_next_block = 0;
-static int     block_owns_stack[256];
-static int     block_owns_top   = 0;
+static int     aux_scope_counter = 0;
+static TypeInfo pending_decl_type;
 
 /* ---------- Utility helpers ---------- */
 static char *xstrdup(const char *s) {
@@ -141,6 +102,13 @@ static void diag_append(DiagMsg **head, DiagMsg **tail, int is_warning, int line
     m->text = xstrdup(text);
     if (!*head) *head = *tail = m;
     else { (*tail)->next = m; *tail = m; }
+}
+
+void record_lex_error(int line, const char *message) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), LEXICAL_ERROR_PREFIX " (line %d): %s", line, message);
+    diag_append(&syntax_msgs_head, &syntax_msgs_tail, 0, line, buf);
+    fprintf(stderr, "%s\n", buf);
 }
 
 void sem_error(int line, const char *fmt, ...) {
@@ -177,33 +145,34 @@ static void ensure_quad_cap(void) {
     }
 }
 
+static Quad make_quad(const char *op, const char *arg1, const char *arg2, const char *res) {
+    return (Quad){ xstrdup(op ? op : ""), xstrdup(arg1 ? arg1 : "-"),
+                   xstrdup(arg2 ? arg2 : "-"), xstrdup(res ? res : "-") };
+}
+
 int emit(const char *op, const char *arg1, const char *arg2, const char *res) {
     ensure_quad_cap();
-    Quad *q = &quads[quad_count];
-    q->op   = xstrdup(op ? op : "");
-    q->arg1 = xstrdup(arg1 ? arg1 : "-");
-    q->arg2 = xstrdup(arg2 ? arg2 : "-");
-    q->res  = xstrdup(res ? res : "-");
+    quads[quad_count] = make_quad(op, arg1, arg2, res);
     return quad_count++;
 }
 
 int emit_at(int index, const char *op, const char *arg1, const char *arg2, const char *res) {
     if (index < 0 || index >= quad_count) return -1;
-    free(quads[index].op);
-    free(quads[index].arg1);
-    free(quads[index].arg2);
-    free(quads[index].res);
-    quads[index].op   = xstrdup(op ? op : "");
-    quads[index].arg1 = xstrdup(arg1 ? arg1 : "-");
-    quads[index].arg2 = xstrdup(arg2 ? arg2 : "-");
-    quads[index].res  = xstrdup(res ? res : "-");
+    /* A caller may reuse operands from the row being patched. */
+    Quad old = quads[index];
+    quads[index] = make_quad(op, arg1, arg2, res);
+    free(old.op);
+    free(old.arg1);
+    free(old.arg2);
+    free(old.res);
     return index;
 }
 
 void patch_result(int index, const char *res) {
     if (index < 0 || index >= quad_count) return;
-    free(quads[index].res);
+    char *old = quads[index].res;
     quads[index].res = xstrdup(res ? res : "-");
+    free(old);
 }
 
 int next_quad(void) {
@@ -354,11 +323,14 @@ DeclList *decl_list_append(DeclList *list, DeclItem *item) {
     return list;
 }
 
-SymListNode *sym_list_push(SymListNode *head, Symbol *s) {
+SymListNode *sym_list_append(SymListNode *head, Symbol *s) {
     SymListNode *node = (SymListNode *)xcalloc(1, sizeof(SymListNode));
     node->sym = s;
-    node->next = head;
-    return node;
+    if (!head) return node;
+    SymListNode *cur = head;
+    while (cur->next) cur = cur->next;
+    cur->next = node;
+    return head;
 }
 
 /* ---------- Scope & Symbol Table API ([PETER]) ---------- */
@@ -391,21 +363,31 @@ void symtab_init(void) {
 }
 
 void block_enter(void) {
-    if (reuse_next_block) {
-        reuse_next_block = 0;
-        if (block_owns_top < 256) block_owns_stack[block_owns_top++] = 0;
-        return;
-    }
     char name[64];
     snprintf(name, sizeof(name), "block#%d", ++block_counter);
     scope_push(name, SCOPE_BLOCK);
-    if (block_owns_top < 256) block_owns_stack[block_owns_top++] = 1;
 }
 
 void block_exit(void) {
-    if (block_owns_top <= 0) return;
-    int owns = block_owns_stack[--block_owns_top];
-    if (owns) scope_pop();
+    scope_pop();
+}
+
+/* while / repeat / for / switch scopes. The name carries a unique number
+ * so nested loops stay distinguishable in print_symtab. */
+Scope *push_aux_scope(ScopeKind kind, const char *prefix) {
+    char name[64];
+    snprintf(name, sizeof(name), "%s#%d", prefix, ++aux_scope_counter);
+    return scope_push(name, kind);
+}
+
+Scope *sym_current_scope(void) { return current_scope; }
+Symbol *sym_current_class(void) { return current_class; }
+Symbol *sym_current_func(void) { return current_func; }
+
+int sym_within_scope(ScopeKind kind) {
+    for (Scope *sc = current_scope; sc; sc = sc->parent)
+        if (sc->kind == kind) return 1;
+    return 0;
 }
 
 Symbol *sym_lookup_in(Scope *scope, const char *name) {
@@ -446,6 +428,10 @@ Symbol *sym_lookup_member(const char *class_name, const char *member_name) {
     return sym_lookup_in(cls->member_scope, member_name);
 }
 
+void sym_mark_init(Symbol *s) {
+    if (s) s->is_initialized = 1;
+}
+
 Symbol *sym_insert(Scope *scope, const char *name, SymKind kind, TypeInfo type, int line) {
     if (!scope) scope = current_scope ? current_scope : global_scope;
     Symbol *s = (Symbol *)xcalloc(1, sizeof(Symbol));
@@ -461,6 +447,20 @@ Symbol *sym_insert(Scope *scope, const char *name, SymKind kind, TypeInfo type, 
     if (!scope->symbols) scope->symbols = scope->symbols_tail = s;
     else { scope->symbols_tail->next = s; scope->symbols_tail = s; }
     return s;
+}
+
+/* Insert one declarator as soon as it is reduced, so a later initializer in
+ * the same list (`rakam x = 1, z = x + 2`) can already see `x`.
+ * The type production records pending_decl_type before the list starts. */
+static void bind_decl_symbol(DeclItem *d) {
+    if (!d) return;
+    TypeInfo ti = make_type(pending_decl_type.kind, pending_decl_type.class_name, d->is_array);
+    SymKind kind = d->is_array ? SYM_ARRAY
+                 : (pending_decl_type.kind == TYPE_OBJECT ? SYM_OBJECT : SYM_VAR);
+    Symbol *s = sym_insert(current_scope, d->name, kind, ti, d->line);
+    if (d->is_array) s->array_size = d->array_size;
+    if (d->has_init) sym_mark_init(s);
+    d->sym = s;
 }
 
 void sym_add_param(Symbol *fn, const char *name, TypeInfo type, int is_array, int line) {
@@ -483,10 +483,6 @@ void sym_add_param(Symbol *fn, const char *name, TypeInfo type, int is_array, in
         cur->next = p;
     }
     fn->param_count++;
-}
-
-void sym_mark_init(Symbol *s) {
-    if (s) s->is_initialized = 1;
 }
 
 void sym_mark_used(Symbol *s) {
@@ -534,12 +530,10 @@ Symbol *sym_begin_func(const char *name, TypeInfo ret_type, int line,
     ScopeKind sk = is_ctor ? SCOPE_CTOR : (current_class ? SCOPE_METHOD : SCOPE_FUNC);
     scope_push(sname, sk);
     current_func = fn;
-    reuse_next_block = 1;
     return fn;
 }
 
 void sym_end_func(void) {
-    reuse_next_block = 0;
     scope_pop();
     current_func = NULL;
 }
@@ -549,7 +543,8 @@ void check_unused_symbols(void) {
     for (Scope *sc = all_scopes_head; sc; sc = sc->next_all) {
         for (Symbol *s = sc->symbols; s; s = s->next) {
             if ((s->kind == SYM_VAR || s->kind == SYM_CONST ||
-                 s->kind == SYM_ARRAY || s->kind == SYM_OBJECT) &&
+                 s->kind == SYM_ARRAY || s->kind == SYM_OBJECT ||
+                 s->kind == SYM_ATTR || s->kind == SYM_PARAM) &&
                 !s->is_used) {
                 sem_warning(s->line_decl, "unused %s '%s' in scope '%s'",
                             symkind_str(s->kind), s->name, sc->name);
@@ -564,58 +559,56 @@ void print_symtab(void) {
         printf("(empty)\n");
         return;
     }
-    char tbuf[96];
-    char pbuf[160];
 
     for (Scope *sc = all_scopes_head; sc; sc = sc->next_all) {
-        int parent_id = sc->parent ? sc->parent->id : -1;
-        printf("\n[Scope #%d | kind=%s | name=%s | depth=%d | parent=%d]\n",
-               sc->id, scopekind_str(sc->kind), sc->name, sc->depth, parent_id);
+        printf("\n[Scope #%d | kind=%s | name=%s | depth=%d | parent=",
+               sc->id, scopekind_str(sc->kind), sc->name, sc->depth);
+        if (sc->parent) printf("#%d %s", sc->parent->id, sc->parent->name);
+        else printf("none");
+        printf("]\n");
         if (!sc->symbols) {
             printf("  (no symbols)\n");
             continue;
         }
-        printf("  %-16s %-8s %-14s %-6s %-5s %-5s %-9s %-6s %-5s %s\n",
-               "NAME", "KIND", "TYPE", "CONST", "INIT", "USED", "ACCESS", "ARR", "LINE", "PARAMS");
-        printf("  ---------------------------------------------------------------------------------------------\n");
+        printf("  %-16s %-8s %-14s %-6s %-5s %-5s %-9s %-6s %-5s %-5s %s\n",
+               "NAME", "KIND", "TYPE", "CONST", "INIT", "USED", "ACCESS", "ARR", "LINE", "SID", "PARAMS");
+        printf("  ------------------------------------------------------------------------------------------------------\n");
         for (Symbol *s = sc->symbols; s; s = s->next) {
-            typeinfo_str(s->type, tbuf, sizeof(tbuf));
-            if (s->array_size > 0 && s->type.is_array) {
-                snprintf(tbuf, sizeof(tbuf), "%s[%d]",
-                         (s->type.kind == TYPE_OBJECT && s->type.class_name)
-                         ? s->type.class_name : datatype_str(s->type.kind),
-                         s->array_size);
-            }
-            if (s->kind == SYM_FUNC || s->kind == SYM_METHOD || s->kind == SYM_CTOR) {
-                size_t off = 0;
-                pbuf[0] = '\0';
-                for (ParamInfo *p = s->params; p; p = p->next) {
-                    char pt[64];
-                    typeinfo_str(p->type, pt, sizeof(pt));
-                    off += (size_t)snprintf(pbuf + off, sizeof(pbuf) - off,
-                                            "%s%s %s", off ? ", " : "", pt, p->name);
-                    if (off >= sizeof(pbuf) - 1) break;
+            const char *base = s->type.class_name ? s->type.class_name : datatype_str(s->type.kind);
+            char arr_str[16] = "-", suffix[20] = "";
+            if (s->type.is_array) {
+                if (s->array_size < 0) {
+                    strcpy(arr_str, "[]");
+                    strcpy(suffix, "[]");
+                } else {
+                    snprintf(arr_str, sizeof(arr_str), "%d", s->array_size);
+                    snprintf(suffix, sizeof(suffix), "[%s]", arr_str);
                 }
-            } else {
-                pbuf[0] = '-'; pbuf[1] = '\0';
             }
 
-            char arr_str[16];
-            if (s->array_size > 0) snprintf(arr_str, sizeof(arr_str), "%d", s->array_size);
-            else if (s->array_size < 0) strcpy(arr_str, "[]");
-            else strcpy(arr_str, "-");
-
-            printf("  %-16s %-8s %-14s %-6s %-5s %-5s %-9s %-6s %-5d %s\n",
-                   s->name,
-                   symkind_str(s->kind),
-                   tbuf,
+            printf("  %-16s %-8s ", s->name, symkind_str(s->kind));
+            int width = printf("%s%s", base, suffix);
+            printf("%*s %-6s %-5s %-5s %-9s %-6s %-5d %-5d ",
+                   width < 14 ? 14 - width : 0, "",
                    s->is_const ? "yes" : "no",
                    s->is_initialized ? "yes" : "no",
                    s->is_used ? "yes" : "no",
-                   access_str(s->access),
+                   access_str(s->access_mod),
                    arr_str,
                    s->line_decl,
-                   pbuf[0] ? pbuf : "(none)");
+                   s->scope_id);
+            if (s->kind == SYM_FUNC || s->kind == SYM_METHOD || s->kind == SYM_CTOR) {
+                if (!s->params) printf("(none)");
+                for (ParamInfo *p = s->params; p; p = p->next) {
+                    const char *base = p->type.class_name ? p->type.class_name : datatype_str(p->type.kind);
+                    printf("%s%s%s %s", p == s->params ? "" : ", ", base, p->is_array ? "[]" : "", p->name);
+                }
+            } else if (s->member_scope) {
+                printf("member_scope=#%d", s->member_scope->id);
+            } else {
+                printf("-");
+            }
+            putchar('\n');
         }
     }
 }
@@ -642,13 +635,15 @@ void print_semantic_report(void) {
                m->is_warning ? "WARNING" : "ERROR", m->line, m->text);
     }
 }
-%}
+}
 
 %define parse.error verbose
+%expect 0
+%locations
 
 /*
  * [SHARED] Types & user-facing message macros exposed in parser.tab.h
- * BEFORE YYSTYPE (and before the %{ ... %} prologue in parser.tab.c),
+ * before YYSTYPE and the unqualified %code implementation,
  * so lexer.l, the prologue, grammar actions, and epilogue all see them.
  * Must use standard C types only.
  */
@@ -708,6 +703,47 @@ typedef struct TypeInfo {
     int      is_array;
 } TypeInfo;
 
+typedef struct ParamInfo {
+    char             *name;
+    TypeInfo          type;
+    int               is_array;
+    struct ParamInfo *next;
+} ParamInfo;
+
+typedef struct Scope Scope;
+
+typedef struct Symbol {
+    char          *name;
+    SymKind        kind;
+    TypeInfo       type;
+    int            scope_id;
+    int            line_decl;
+    int            is_const;
+    int            is_initialized;
+    int            is_used;
+    int            is_param;
+    int            array_size;     /* >0 for fixed array, -1 for unsized param */
+    union {
+        AccessMod access_mod;
+        AccessMod access;          /* existing grammar actions use this spelling */
+    };
+    ParamInfo     *params;         /* SYM_FUNC / SYM_METHOD / SYM_CTOR */
+    int            param_count;
+    Scope         *member_scope;   /* SYM_CLASS -> scope holding attrs/methods/ctors */
+    struct Symbol *next;
+} Symbol;
+
+struct Scope {
+    int           id;
+    ScopeKind     kind;
+    char         *name;
+    int           depth;
+    Scope        *parent;
+    Symbol       *symbols;
+    Symbol       *symbols_tail;
+    struct Scope *next_all;        /* preserves every scope for print_symtab() */
+};
+
 typedef struct ExprInfo {
     DataType type;
     char    *class_name;
@@ -721,7 +757,7 @@ typedef struct ExprInfo {
     char    *base_obj;     /* object place/name for obj.attr / obj.m() ([YASSIN]) */
     char    *member_name;  /* attr/method name for dot access ([YASSIN]) */
     int      line;
-    void    *sym;          /* Symbol* (kept void* for clean header order) */
+    Symbol  *sym;          /* resolved declaration, if any */
 } ExprInfo;
 
 typedef struct ArgNode {
@@ -743,6 +779,7 @@ typedef struct DeclItem {
     int              has_init;
     ExprInfo         init_expr;
     ArgList         *init_args;
+    Symbol          *sym;          /* Symbol* filled when the declarator is bound */
     struct DeclItem *next;
 } DeclItem;
 
@@ -752,9 +789,42 @@ typedef struct DeclList {
 } DeclList;
 
 typedef struct SymListNode {
-    void               *sym;
+    Symbol             *sym;
     struct SymListNode *next;
 } SymListNode;
+}
+
+%code provides {
+/* The generated header is the only interface needed by the scanner. */
+void symtab_init(void);
+Scope *scope_push(const char *name, ScopeKind kind);
+Scope *scope_pop(void);
+Scope *sym_current_scope(void);
+Symbol *sym_current_class(void);
+Symbol *sym_current_func(void);
+int sym_within_scope(ScopeKind kind);
+Symbol *sym_lookup_in(Scope *scope, const char *name);
+Symbol *sym_lookup_current(const char *name);
+Symbol *sym_lookup(const char *name);
+Symbol *sym_lookup_class(const char *class_name);
+Symbol *sym_lookup_member(const char *class_name, const char *member_name);
+Symbol *sym_insert(Scope *scope, const char *name, SymKind kind, TypeInfo type, int line);
+void sym_mark_init(Symbol *s);
+void sym_mark_used(Symbol *s);
+void check_unused_symbols(void);
+void print_symtab(void);
+
+/* Quads are zero-based. emit appends, emit_at replaces a previously emitted
+ * row (-1 if absent), and patch_result updates only its result field. */
+int emit(const char *op, const char *arg1, const char *arg2, const char *res);
+int emit_at(int index, const char *op, const char *arg1, const char *arg2, const char *res);
+void patch_result(int index, const char *res);
+int next_quad(void);
+char *new_temp(void);
+char *new_label(void);
+void sem_error(int line, const char *fmt, ...);
+void sem_warning(int line, const char *fmt, ...);
+void record_lex_error(int line, const char *message);
 }
 
 %union {
@@ -768,6 +838,8 @@ typedef struct SymListNode {
     DeclItem    *ditem;
     DeclList    *dlist;
     SymListNode *slist;
+    Symbol      *sym;
+    Scope       *scope;
 }
 
 /* ---------- tokens ---------- */
@@ -835,40 +907,37 @@ top_item
 /* ================= types ================= */
 
 type
-    : INT         { $$ = make_type(TYPE_INT,    NULL, 0); }
-    | FLOAT       { $$ = make_type(TYPE_FLOAT,  NULL, 0); }
-    | CHAR        { $$ = make_type(TYPE_CHAR,   NULL, 0); }
-    | STRING      { $$ = make_type(TYPE_STRING, NULL, 0); }
-    | BOOL        { $$ = make_type(TYPE_BOOL,   NULL, 0); }
-    | VOID        { $$ = make_type(TYPE_VOID,   NULL, 0); }
-    | IDENTIFIER  { $$ = make_type(TYPE_OBJECT, $1,   0); }  /* class name used as a type */
+    : INT         { $$ = pending_decl_type = make_type(TYPE_INT,    NULL, 0); }
+    | FLOAT       { $$ = pending_decl_type = make_type(TYPE_FLOAT,  NULL, 0); }
+    | CHAR        { $$ = pending_decl_type = make_type(TYPE_CHAR,   NULL, 0); }
+    | STRING      { $$ = pending_decl_type = make_type(TYPE_STRING, NULL, 0); }
+    | BOOL        { $$ = pending_decl_type = make_type(TYPE_BOOL,   NULL, 0); }
+    | VOID        { $$ = pending_decl_type = make_type(TYPE_VOID,   NULL, 0); }
+    | IDENTIFIER  {
+        /* Class name used as a type. Also stashed for decl_item binding. */
+        Symbol *cls = sym_lookup_class($1);
+        if (cls) sym_mark_used(cls);
+        $$ = pending_decl_type = make_type(TYPE_OBJECT, $1, 0);
+    }
     ;
 
 /* ================= declarations ================= */
 
 /*
- * [PETER]: Inserts each declared item into current_scope and returns the inserted
- * Symbol list so `member : access_opt var_decl` can mark SYM_ATTR + AccessMod.
- * [YOUSSEF]: Add redeclaration / type compatibility checks here (note: in
- *   `rakam x = 1, z = x + 2;`, earlier items in the same decl_list are inserted
- *   at the end of var_decl, so check preceding items if validating init_expr).
+ * [PETER]: Each decl_item inserts itself (see bind_decl_symbol) as soon as it
+ * reduces, then var_decl returns that Symbol list so
+ * `member : access_opt var_decl` can retag them as SYM_ATTR + AccessMod.
+ * Earlier names in `rakam x = 1, z = x + 2` are already in scope for `z`.
+ * [YOUSSEF]: Redeclaration / type-compatibility checks belong on decl_item
+ *   (the symbol is inserted there) or immediately after bind_decl_symbol.
  * [SEIF]: Emit ASSIGN / array-init quadruples for items with has_init.
- * [YASSIN]: Verify declared class type exists when $1.kind == TYPE_OBJECT.
+ * [YASSIN]: When the declarator's type kind is TYPE_OBJECT, verify the class exists.
  */
 var_decl
     : type decl_list ';' {
         SymListNode *syms = NULL;
         for (DeclItem *d = $2 ? $2->head : NULL; d; d = d->next) {
-            SymKind kind;
-            TypeInfo ti = make_type($1.kind, $1.class_name, d->is_array);
-            if (d->is_array)                    kind = SYM_ARRAY;
-            else if ($1.kind == TYPE_OBJECT)    kind = SYM_OBJECT;
-            else                                kind = SYM_VAR;
-
-            Symbol *s = sym_insert(current_scope, d->name, kind, ti, d->line);
-            if (d->is_array)  s->array_size = d->array_size;
-            if (d->has_init)  sym_mark_init(s);
-            syms = sym_list_push(syms, s);
+            if (d->sym) syms = sym_list_append(syms, (Symbol *)d->sym);
         }
         $$ = syms;
     }
@@ -881,19 +950,23 @@ decl_list
 
 decl_item
     : IDENTIFIER {
-        $$ = decl_item_create($1, yylineno, 0, 0, 0,
-                              make_expr(TYPE_UNKNOWN, NULL, NULL, yylineno), NULL);
+        $$ = decl_item_create($1, @1.first_line, 0, 0, 0,
+                              make_expr(TYPE_UNKNOWN, NULL, NULL, @1.first_line), NULL);
+        bind_decl_symbol($$);
     }
     | IDENTIFIER '=' expr {
-        $$ = decl_item_create($1, yylineno, 0, 0, 1, $3, NULL);
+        $$ = decl_item_create($1, @1.first_line, 0, 0, 1, $3, NULL);
+        bind_decl_symbol($$);
     }
     | IDENTIFIER '[' INT_LITERAL ']' {
-        $$ = decl_item_create($1, yylineno, 1, $3, 0,
-                              make_expr(TYPE_UNKNOWN, NULL, NULL, yylineno), NULL);
+        $$ = decl_item_create($1, @1.first_line, 1, $3, 0,
+                              make_expr(TYPE_UNKNOWN, NULL, NULL, @1.first_line), NULL);
+        bind_decl_symbol($$);
     }
     | IDENTIFIER '[' INT_LITERAL ']' '=' '{' arg_list '}' {
-        $$ = decl_item_create($1, yylineno, 1, $3, 1,
-                              make_expr(TYPE_UNKNOWN, NULL, NULL, yylineno), $7);
+        $$ = decl_item_create($1, @1.first_line, 1, $3, 1,
+                              make_expr(TYPE_UNKNOWN, NULL, NULL, @1.first_line), $7);
+        bind_decl_symbol($$);
     }
     ;
 
@@ -901,7 +974,7 @@ const_decl
     : CONST type IDENTIFIER '=' expr ';' {
         /* [YOUSSEF]: check redeclaration & init type compatibility */
         /* [SEIF]: emit ASSIGN for constant */
-        Symbol *s = sym_insert(current_scope, $3, SYM_CONST, $2, yylineno);
+        Symbol *s = sym_insert(current_scope, $3, SYM_CONST, $2, @3.first_line);
         s->is_const = 1;
         sym_mark_init(s);
     }
@@ -914,7 +987,7 @@ func_decl
       {
           /* [YOUSSEF]: check duplicate function in current scope */
           /* [SEIF]: emit FUNC_BEGIN */
-          sym_begin_func($2, $1, yylineno, 0, ACCESS_PUBLIC);
+          sym_begin_func($2, $1, @2.first_line, 0, ACCESS_DEFAULT);
       }
       param_list_opt ')' block
       {
@@ -935,10 +1008,10 @@ param_list
 
 param
     : type IDENTIFIER {
-        sym_add_param(current_func, $2, $1, 0, yylineno);
+        sym_add_param(current_func, $2, $1, 0, @2.first_line);
     }
     | type IDENTIFIER '[' ']' {
-        sym_add_param(current_func, $2, $1, 1, yylineno);
+        sym_add_param(current_func, $2, $1, 1, @2.first_line);
     }
     ;
 
@@ -948,7 +1021,7 @@ class_decl
     : CLASS IDENTIFIER '{'
       {
           /* [YASSIN]: duplicate class check + CLASS_BEGIN quad */
-          sym_enter_class($2, yylineno);
+          sym_enter_class($2, @2.first_line);
       }
       member_list '}'
       {
@@ -976,7 +1049,7 @@ member
     | access_opt type IDENTIFIER '('
       {
           /* [YASSIN]: duplicate method check + METHOD_BEGIN quad */
-          sym_begin_func($3, $2, yylineno, 0, (AccessMod)$1);
+          sym_begin_func($3, $2, @3.first_line, 0, (AccessMod)$1);
       }
       param_list_opt ')' block
       {
@@ -986,7 +1059,7 @@ member
     | access_opt IDENTIFIER '('
       {
           /* [YASSIN]: bonus ctor checks (name matches class) + CTOR_BEGIN quad */
-          sym_begin_func($2, make_type(TYPE_VOID, NULL, 0), yylineno, 1, (AccessMod)$1);
+          sym_begin_func($2, make_type(TYPE_VOID, NULL, 0), @2.first_line, 1, (AccessMod)$1);
       }
       param_list_opt ')' block
       {
@@ -1074,15 +1147,19 @@ if_stmt
     ;
 
 while_stmt
-    : WHILE '(' expr ')' statement
+    : WHILE '(' expr ')' { push_aux_scope(SCOPE_LOOP, "while"); }
+      statement
+      { scope_pop(); }
     ;
 
 repeat_stmt
-    : REPEAT statement UNTIL '(' expr ')' ';'
+    : REPEAT { push_aux_scope(SCOPE_LOOP, "repeat"); }
+      statement UNTIL '(' expr ')' ';'
+      { scope_pop(); }
     ;
 
 for_stmt
-    : FOR '(' { scope_push("for", SCOPE_LOOP); }
+    : FOR '(' { push_aux_scope(SCOPE_LOOP, "for"); }
       for_init ';' expr_opt ';' for_update ')' statement
       { scope_pop(); }
     ;
@@ -1093,7 +1170,7 @@ for_init
     | type IDENTIFIER '=' expr {
         Symbol *s = sym_insert(current_scope, $2,
                                ($1.kind == TYPE_OBJECT) ? SYM_OBJECT : SYM_VAR,
-                               $1, yylineno);
+                               $1, @2.first_line);
         sym_mark_init(s);
     }
     ;
@@ -1109,7 +1186,7 @@ expr_opt
     ;
 
 switch_stmt
-    : SWITCH '(' expr ')' '{' { scope_push("switch", SCOPE_SWITCH); }
+    : SWITCH '(' expr ')' '{' { push_aux_scope(SCOPE_SWITCH, "switch"); }
       case_list default_opt '}'
       { scope_pop(); }
     ;
@@ -1182,7 +1259,13 @@ expr
     | '(' expr ')'          { $$ = $2; }
     | NEW IDENTIFIER '(' arg_list_opt ')' {
         /* [YASSIN]: verify class exists, check ctor args, emit NEW quad */
-        $$ = make_expr(TYPE_OBJECT, $2, NULL, yylineno);
+        Symbol *cls = sym_lookup_class($2);
+        if (cls) {
+            sym_mark_used(cls);
+            Symbol *ctor = sym_lookup_in(cls->member_scope, cls->name);
+            if (ctor && ctor->kind == SYM_CTOR) sym_mark_used(ctor);
+        }
+        $$ = make_expr(TYPE_OBJECT, $2, NULL, @2.first_line);
         $$.is_lvalue = 0;
     }
     ;
@@ -1200,13 +1283,12 @@ postfix_expr
         $$.is_lvalue = 1;
     }
     | THIS {
-        /* [YASSIN]: report error if current_class == NULL */
-        if (current_class) {
-            $$ = make_expr(TYPE_OBJECT, current_class->name, "this", yylineno);
-            $$.sym = current_class;
-        } else {
-            $$ = make_expr(TYPE_UNKNOWN, NULL, "this", yylineno);
-        }
+        /* [YASSIN]: report error if sym_current_class() == NULL.
+         * Leave sym NULL so `ana` is not recorded as a use of the class symbol. */
+        if (current_class)
+            $$ = make_expr(TYPE_OBJECT, current_class->name, "this", @1.first_line);
+        else
+            $$ = make_expr(TYPE_UNKNOWN, NULL, "this", @1.first_line);
         $$.is_lvalue = 0;
     }
     | IDENTIFIER '(' arg_list_opt ')' {
@@ -1257,7 +1339,8 @@ postfix_expr
     }
     | postfix_expr '[' expr ']' {
         /* [YOUSSEF]: verify array type & int index. [SEIF]: emit ARR_LOAD/store info. */
-        if ($1.sym) sym_mark_used((Symbol *)$1.sym);
+        /* Defer the read until expr or a read-modify-write action, just
+         * as for a scalar. The index expression has its own read tracking. */
         $$ = make_expr($1.type, $1.class_name, $1.place, yylineno);
         $$.is_array = 0;
         $$.sym = $1.sym;
@@ -1332,6 +1415,7 @@ int main(int argc, char **argv) {
 
     symtab_init();
     int result = yyparse();
+    if (argc > 1) fclose(yyin);
     check_unused_symbols();
 
     /* Program evaluation requires all four sections: */

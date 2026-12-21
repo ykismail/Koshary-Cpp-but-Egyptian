@@ -6,9 +6,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "parser.tab.h"   /* token codes + message macros */
+#include "parser.tab.h"   /* token codes + message macros + YYLTYPE */
 
 void lex_error(const char *msg);
+
+/* Stamp each token with the line it was scanned on, before lookahead
+ * advances yylineno. Declaration lines in the parser use @n.first_line. */
+#define YY_USER_ACTION \
+    yylloc.first_line = yylloc.last_line = yylineno;
 %}
 
 %option yylineno
@@ -115,6 +120,6 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 int lex_errors = 0;
 
 void lex_error(const char *msg) {
-    fprintf(stderr, LEXICAL_ERROR_PREFIX " (line %d): %s\n", yylineno, msg);
+    record_lex_error(yylineno, msg);
     lex_errors++;
 }
