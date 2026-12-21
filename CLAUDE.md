@@ -23,6 +23,11 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
   at the top of `src/parser.y`; bison copies it into `parser.tab.h`, so the lexer sees it too.
 - `tests/valid/`, `tests/invalid/` — numbered `.ksh` test programs (`NN_short_description.ksh`).
 - `tests/quads/` — `NN_name.ksh` plus `NN_name.quads`, the exact QUADRUPLES section it must print.
+- `tests/syntax_errors/`, `tests/semantic_errors/` — error programs whose expectations are comments at
+  the end of the file: `// syntax-errors: N` (exact count, >= 2 for recovery tests) and
+  `// expect: [ERROR] line L: ...` (each must be printed, and no other `[ERROR]` may appear).
+- Semantic checks for the core language are the `sem_check_*` helpers in the `[YOUSSEF]` block at the end
+  of the first `%code` section of `src/parser.y`; syntax-error recovery rules are marked `[YOUSSEF] recovery`.
   After changing quad generation on purpose, check the new output by hand before updating a `.quads` file.
 - Quad layout and helpers (`gen_binary`, `gen_store`, control-flow stack, ...) are documented in the
   `[SEIF] Quadruple generation helpers` block of `src/parser.y`; the opcode table is in

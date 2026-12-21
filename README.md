@@ -42,6 +42,8 @@ src/parser.y         Yacc grammar
 tests/valid/         .ksh programs that must parse
 tests/invalid/       .ksh programs that must be rejected
 tests/quads/         .ksh programs + the exact quadruples (.quads) they must generate
+tests/syntax_errors/ .ksh programs with several syntax errors, all reported in one run
+tests/semantic_errors/ .ksh programs + the exact semantic errors they must report (// expect: ...)
 docs/                language spec, project document material
 run_tests.sh         test runner used by `make test` and CI
 ```

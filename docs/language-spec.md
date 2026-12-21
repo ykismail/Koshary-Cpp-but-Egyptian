@@ -168,12 +168,68 @@ class) is a Phase 2 semantic check.
 | Situation | Message |
 |---|---|
 | Success | `Tamam ya basha! Eshta w fol 3alek ✔` |
-| Failure summary | `Mesh tamam ya basha ✘ (N lexical, M syntax error(s))` |
+| Failure summary | `Mesh tamam ya basha ✘ (N lexical, M syntax, K semantic error(s), W warning(s))` |
 | Lexical error | `Harf gharib: eh dah ya negm? (line L): <reason>` |
 | Syntax error | `Ya3ni eh ya coach? Fahemny (line L, near 'tok'): <reason>` |
 | Semantic error (Phase 2) | `Ghalat ya m3allem (line L): <reason>` |
 
 All messages are defined in one `%code provides` block at the top of `src/parser.y`.
+
+## Semantic rules (Phase 2)
+
+Names must be declared before they are used, and a scope may not declare the
+same name twice (an inner block may shadow an outer name). The outermost block
+of a function body may not redeclare one of its parameters.
+
+**Types.** No value changes type implicitly except `rakam` → `kasr` (widening;
+the compiler emits `INT_TO_FLOAT`). `kasr` → `rakam` is an error. `fady` can be
+stored in any object; objects need the same class. A `wala_haga` call has no
+value, and `wala_haga` variables, constants and parameters are not allowed.
+
+| Construct | Operands |
+|---|---|
+| `+ - * /`, `+= -= *= /=`, unary `-`, `++ --` | `rakam` or `kasr` (a `rakam` target cannot hold a `kasr` result) |
+| `%`, `%=` | `rakam` |
+| `< > <= >=` | two numbers, or two `harf` |
+| `== !=` | two numbers, two values of the same type, or objects of one class / `fady` |
+| `&&`/`w`, `\|\|`/`aw`, `!`/`msh` | `ah_la` |
+| `law`, `toolma`, `lehad`, `lef` conditions | `ah_la` |
+| `hasab` value | `rakam`, `kasr`, `harf`, `kalam` or `ah_la`; every `law_kan` label must match it, with no duplicates |
+| array index | `rakam`; a constant index must be within the array size |
+| `edini(x)` | `x` is a variable, element or attribute of a basic type |
+
+**Calls and returns.** A call passes exactly as many arguments as the function
+has parameters, each compatible with its parameter type (an array parameter
+needs an array). `rag3 expr` must match the function's return type; a
+`wala_haga` function or a constructor returns no value, any other function
+must return one, and `rag3` outside a function is an error.
+
+**Targets.** Only variables, array elements and attributes can be assigned,
+incremented or read into. A `sabet` constant, a function, a class name, a whole
+array, `ana` and a call result cannot.
+
+**Jumps.** `khalas` must be inside a loop or `hasab`; `kammel` inside a loop.
+
+**Warnings.** Reading a variable before any statement gave it a value, and a
+variable that is never read, are warnings (they do not make the program fail).
+
+Class and object rules (undeclared classes, attributes and methods, attribute
+types, method arguments, `serri` access) are checked as well; see the classes section.
+
+## Error handling
+
+The compiler does not stop at the first error. Every lexical, syntax and
+semantic error is reported with its line number, and parsing continues:
+
+- a bad character or unterminated string is reported and scanning continues;
+- a missing `;` is reported and the statement still counts;
+- a broken statement is skipped up to its `;` (or the `}` that closes its block);
+- a broken condition, parameter, argument or `law_kan` label is skipped, and a
+  missing `)` in a header or call is reported while the body is still parsed;
+- a broken class member is skipped up to its `;`.
+
+A line that already has a syntax error gets no semantic errors, since they
+would only be consequences of the broken code.
 
 ## Tokens
 

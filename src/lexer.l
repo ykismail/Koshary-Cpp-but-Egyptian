@@ -9,6 +9,7 @@
 #include "parser.tab.h"   /* token codes + message macros + YYLTYPE */
 
 void lex_error(const char *msg);
+static int comment_start_line = 0;   /* for "unterminated block comment" */
 
 /* Stamp each token with the line it was scanned on, before lookahead
  * advances yylineno. Declaration lines in the parser use @n.first_line. */
@@ -32,12 +33,16 @@ ID          {LETTER}({LETTER}|{DIGIT})*
   /* ---------- whitespace & comments ---------- */
 [ \t\r\n]+                  { /* skip */ }
 "//".*                      { /* line comment */ }
-"/*"                        { BEGIN(COMMENT); }
+"/*"                        { comment_start_line = yylineno; BEGIN(COMMENT); }
 <COMMENT>"*/"               { BEGIN(INITIAL); }
 <COMMENT>[^*\n]+            { /* skip */ }
 <COMMENT>"*"                { /* skip */ }
 <COMMENT>\n                 { /* skip, yylineno still counts */ }
-<COMMENT><<EOF>>            { lex_error("unterminated block comment"); BEGIN(INITIAL); return 0; }
+<COMMENT><<EOF>>            {
+                                char m[80];
+                                snprintf(m, sizeof m, "unterminated block comment (opened on line %d)", comment_start_line);
+                                lex_error(m); BEGIN(INITIAL); return 0;
+                            }
 
   /* ---------- type keywords ---------- */
 "rakam"                     { return INT; }
@@ -86,7 +91,14 @@ ID          {LETTER}({LETTER}|{DIGIT})*
 {DIGIT}+                    { yylval.ival = atoi(yytext); return INT_LITERAL; }
 \'([^'\\\n]|\\.)\'          { yylval.sval = strdup(yytext); return CHAR_LITERAL; }
 \"([^"\\\n]|\\.)*\"         { yylval.sval = strdup(yytext); return STRING_LITERAL; }
-\"([^"\\\n]|\\.)*           { lex_error("unterminated string literal"); }
+\"([^"\\\n]|\\.)*           {
+                                /* report it, then still hand the parser a string so the
+                                 * rest of the statement is not misread as new errors */
+                                lex_error("unterminated string literal (missing closing \")");
+                                yylval.sval = (char *)malloc(yyleng + 2);
+                                snprintf(yylval.sval, yyleng + 2, "%s\"", yytext);
+                                return STRING_LITERAL;
+                            }
 
   /* ---------- identifiers ---------- */
 {ID}                        { yylval.sval = strdup(yytext); return IDENTIFIER; }
