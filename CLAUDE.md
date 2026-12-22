@@ -52,20 +52,15 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
 - **Phase 1 (due week 11): done** — lexer + parser for all required constructs plus extras
   (arrays, declaration lists, `++`/`+=`, `fady` null, `edini`/`adeek` I/O, `makshoof`/`serri`,
   word operators `w`/`aw`/`msh`). 38 tests passing.
-- **Phase 2 (due week 14): next.** Required:
-  1. **Symbol table** — extensible format with scope information (stack of scopes) supporting
-     variables, constants, functions, classes, class attributes, methods, objects (and arrays).
-     Must be printable: the program has to display it.
-  2. **Quadruples** — action rules in the grammar that emit quadruples for every construct,
-     including class/object operations (attribute get/set, method call, `gedid`).
-  3. **Syntax error handler** — `error` recovery rules so the parser reports multiple errors
-     instead of stopping at the first.
-  4. **Semantic analyzer** — required checks: redeclaration in the same scope; type misuse;
-     use before initialization and unused variables; duplicate class declarations; undeclared
-     classes/objects; undeclared attributes/methods; type compatibility when assigning to
-     attributes; number and types of method-call arguments.
-     Bonus: type-conversion quadruples (int → float), `khalas`/`kammel` outside loops,
-     `rag3` outside functions, assigning to a `sabet`, accessing `serri` members from outside the class.
+- **Phase 2 (due week 14): done** (main at 8c84881, 73 tests passing). All four parts are merged:
+  1. **Symbol table** (Peter) — stack of scopes; variables, constants, arrays, functions, classes,
+     attributes, methods, constructors, objects, parameters; printed as the last output section.
+  2. **Quadruples** — core language and `INT_TO_FLOAT` (Seif), class/object operations (Yassin).
+  3. **Syntax error handler** (Youssef) — `error` recovery rules; several errors per run.
+  4. **Semantic analyzer** — core checks and bonus checks (Youssef), class checks and the
+     `serri`/`ana`/constructor bonus checks (Yassin).
+  The GUI (optional bonus) was not built.
 - Program output for evaluation: quadruples, syntax errors, semantic errors, symbol table.
-- Final document: overview, tools, token list, quadruple list with descriptions, class/object
-  syntax description, class-related tokens and their quadruples.
+- Final document: `docs/Koshary-Phase-II.pdf` (overview, tools, tokens, quadruple list, class/object
+  syntax, class tokens and quadruples, sample runs with a printed symbol table, team and student IDs).
+  The per-member drafts it was built from are the `docs/report-*.md` files.

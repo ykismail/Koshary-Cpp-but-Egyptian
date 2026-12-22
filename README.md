@@ -14,8 +14,10 @@ Point p = gedid Point();
 law (p.x > 3 w p.x < 10) adeek("tamam"); gher_kda adeek("la2");
 ```
 
-**Current phase:** Phase 1 — lexer (`src/lexer.l`) and parser (`src/parser.y`).
-The language (and a keyword glossary) is described in [`docs/language-spec.md`](docs/language-spec.md).
+**Status:** Phase 2 done. `./koshary` prints the quadruples, the syntax errors, the semantic
+errors and warnings, and the symbol table of a program. The whole compiler is `src/lexer.l` and `src/parser.y`.
+The language (and a keyword glossary) is described in [`docs/language-spec.md`](docs/language-spec.md);
+the final report is [`docs/Koshary-Phase-II.pdf`](docs/Koshary-Phase-II.pdf).
 
 ## Setup
 
@@ -56,6 +58,6 @@ run_tests.sh         test runner used by `make test` and CI
 5. Get one teammate's review, then merge.
 
 ## Phase plan
-- **Phase 1 (week 11):** lexer + parser for all constructs, including classes and objects.
-- **Phase 2 (week 14):** symbol table, quadruple generation, syntax error recovery,
+- **Phase 1 (week 11), done:** lexer + parser for all constructs, including classes and objects.
+- **Phase 2 (week 14), done:** symbol table, quadruple generation, syntax error recovery,
   semantic analyzer, project document.

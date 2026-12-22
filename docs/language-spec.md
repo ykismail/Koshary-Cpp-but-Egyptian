@@ -1,4 +1,4 @@
-# Koshary 🍝 — Language Specification (Phase 1)
+# Koshary 🍝 — Language Specification (Phase 2)
 
 Koshary is a small C/Java-style language whose keywords are Egyptian Arabic written in
 Franco (Latin letters). Like the dish, it mixes a bit of everything.
