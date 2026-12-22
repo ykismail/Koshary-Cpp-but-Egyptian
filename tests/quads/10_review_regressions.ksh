@@ -1,4 +1,4 @@
-// attribute initializers and obj.arr[i] stores are class quads ([YASSIN]), not core quads;
+// attribute initializers store through this; obj.arr[i] loads the array with GET_ATTR first;
 // a bare attribute array inside a method is stored like a variable;
 // a kasr hasab value converts rakam case labels
 fasl Team {

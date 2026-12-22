@@ -339,6 +339,14 @@ static int is_elem_ref(const ExprInfo *e) {
 }
 
 static ExprInfo to_rvalue(ExprInfo e) {
+    if (e.member_name && e.is_lvalue) {      /* [YASSIN]: obj.attr read -> GET_ATTR */
+        char *t = new_temp();
+        emit("GET_ATTR", e.base_obj, e.member_name, t);
+        e.place = t;
+        e.base_obj = e.member_name = NULL;
+        e.is_lvalue = 0;
+        return e;
+    }
     if (is_elem_ref(&e)) {
         char *t = new_temp();
         emit("ARR_LOAD", e.place, e.sval, t);
@@ -390,8 +398,10 @@ static ExprInfo gen_unary(const char *op, ExprInfo a, DataType result, int line)
 }
 
 /* ---------- Stores: `=`, compound assignment, ++/--, edini ----------
- * Attribute targets (obj.attr, obj.arr[i]) are left to [YASSIN]'s SET_ATTR
- * quads. A bare attribute name inside a method is stored like a variable. */
+ * [YASSIN]: an attribute target (obj.attr) is written with SET_ATTR. For
+ * obj.arr[i], GET_ATTR loads the array reference first, so the element is then
+ * an ordinary ARR_LOAD / ARR_STORE on that temporary.
+ * A bare attribute name inside a method is stored like a variable. */
 /* Code runs at the top level and inside function, method and constructor
  * bodies; a declaration directly in a fasl body declares attributes instead. */
 static int in_code_context(void) {
@@ -399,24 +409,29 @@ static int in_code_context(void) {
 }
 
 static int is_attr_target(const ExprInfo *e) {
-    return e->member_name != NULL || (is_elem_ref(e) && e->base_obj != NULL);
+    return e->member_name != NULL;
 }
 
 static void gen_store(ExprInfo lhs, ExprInfo rhs) {
-    if (is_attr_target(&lhs)) return;
     const char *v = coerce_place(&rhs, lhs.type);
-    if (is_elem_ref(&lhs))
+    if (is_attr_target(&lhs))
+        emit("SET_ATTR", lhs.base_obj, lhs.member_name, v);       /* [YASSIN] */
+    else if (is_elem_ref(&lhs))
         emit("ARR_STORE", v, lhs.sval, lhs.place);
     else
         emit("ASSIGN", v, NULL, lhs.place);
 }
 
-/* x op= v  ->  OP x v x          a[i] op= v  ->  ARR_LOAD, OP, ARR_STORE */
+/* x op= v  ->  OP x v x          a[i] op= v  ->  ARR_LOAD, OP, ARR_STORE
+ *                                o.a op= v   ->  GET_ATTR, OP, SET_ATTR */
 static void gen_compound(const char *op, ExprInfo lhs, ExprInfo rhs) {
-    if (is_attr_target(&lhs)) return;
     ExprInfo cur = to_rvalue(lhs);
     const char *v = (strcmp(op, "MOD") == 0) ? rhs.place : coerce_place(&rhs, lhs.type);
-    if (is_elem_ref(&lhs)) {
+    if (is_attr_target(&lhs)) {                                   /* [YASSIN] */
+        char *t = new_temp();
+        emit(op, cur.place, v, t);
+        emit("SET_ATTR", lhs.base_obj, lhs.member_name, t);
+    } else if (is_elem_ref(&lhs)) {
         char *t = new_temp();
         emit(op, cur.place, v, t);
         emit("ARR_STORE", t, lhs.sval, lhs.place);
@@ -434,8 +449,11 @@ static void gen_step(const char *op, ExprInfo lhs) {
 }
 
 static void gen_input(ExprInfo target) {
-    if (is_attr_target(&target)) return;
-    if (is_elem_ref(&target)) {
+    if (is_attr_target(&target)) {                                /* [YASSIN] */
+        char *t = new_temp();
+        emit("INPUT", NULL, NULL, t);
+        emit("SET_ATTR", target.base_obj, target.member_name, t);
+    } else if (is_elem_ref(&target)) {
         char *t = new_temp();
         emit("INPUT", NULL, NULL, t);
         emit("ARR_STORE", t, target.sval, target.place);
@@ -730,7 +748,7 @@ static void bind_decl_symbol(DeclItem *d) {
     if (!d) return;
     TypeInfo ti = make_type(pending_decl_type.kind, pending_decl_type.class_name, d->is_array);
     SymKind kind = d->is_array ? SYM_ARRAY
-                 : (pending_decl_type.kind == TYPE_OBJECT ? SYM_OBJECT : SYM_VAR);
+                 : (pending_decl_type.class_name ? SYM_OBJECT : SYM_VAR);
     Symbol *s = sym_insert(current_scope, d->name, kind, ti, d->line);
     if (d->is_array) s->array_size = d->array_size;
     if (d->has_init) sym_mark_init(s);
@@ -764,7 +782,7 @@ void sym_mark_used(Symbol *s) {
 }
 
 Symbol *sym_enter_class(const char *name, int line) {
-    /* [YASSIN]: check duplicate class declaration here using sym_lookup_current(name) */
+    /* Duplicate classes are reported by sem_check_class_decl before this runs. */
     Symbol *cls = sym_insert(current_scope, name, SYM_CLASS,
                              make_type(TYPE_OBJECT, name, 0), line);
     cls->is_initialized = 1;
@@ -918,8 +936,7 @@ void print_semantic_report(void) {
  * reason. An expression whose type is already unknown or wrong (TYPE_UNKNOWN,
  * TYPE_ERROR) is never reported again: one mistake gives one message.
  *
- * Attribute targets (obj.attr, obj.arr[i]) and member lookups are the class
- * checks ([YASSIN]); these helpers leave them alone.
+ * Class, member and attribute-assignment checks are in the [YASSIN] block below.
  *
  * Type rules:
  *   - rakam widens to kasr implicitly; nothing else converts (kasr -> rakam is an error).
@@ -1145,8 +1162,8 @@ static int sem_check_target(const ExprInfo *e, int line, const char *verb) {
             SEM_ERROR(line, "cannot %s the result of calling '%s'", verb, expr_name(e));
         return 0;
     }
-    if (is_attr_target(e)) return 1;                /* obj.attr: [YASSIN] */
     Symbol *s = e->sym;
+    if (is_attr_target(e) && !s) return 0;          /* bad member: already reported */
     if (s) {
         if (s->kind == SYM_CONST) {
             SEM_ERROR(line, "cannot %s constant '%s' (declared sabet on line %d)", verb, s->name, s->line_decl);
@@ -1166,10 +1183,15 @@ static int sem_check_target(const ExprInfo *e, int line, const char *verb) {
     return 1;
 }
 
+static void sem_check_attr_assign(const ExprInfo *lhs, const ExprInfo *rhs, int line);
+
 static void sem_check_assign(const ExprInfo *lhs, const ExprInfo *rhs, int line) {
     char b1[64], b2[64];
     if (!sem_check_target(lhs, line, "assign to")) return;
-    if (is_attr_target(lhs)) return;                /* attribute type checks: [YASSIN] */
+    if (is_attr_target(lhs)) {
+        sem_check_attr_assign(lhs, rhs, line);      /* [YASSIN] */
+        return;
+    }
     TypeInfo dst;
     dst.kind = lhs->type;
     dst.class_name = lhs->class_name;
@@ -1189,7 +1211,6 @@ static int is_const_zero(const ExprInfo *e) {
 static void sem_check_compound(const ExprInfo *lhs, const ExprInfo *rhs, const char *op, int line) {
     char b1[64], b2[64];
     if (!sem_check_target(lhs, line, "modify")) return;
-    if (is_attr_target(lhs)) return;
     sem_check_init_read(lhs, line);
     if (!type_known(lhs->type) || !type_known(rhs->type)) return;
 
@@ -1216,7 +1237,6 @@ static void sem_check_compound(const ExprInfo *lhs, const ExprInfo *rhs, const c
 static void sem_check_step(const ExprInfo *e, const char *op, int line) {
     char b1[64];
     if (!sem_check_target(e, line, strcmp(op, "++") == 0 ? "increment" : "decrement")) return;
-    if (is_attr_target(e)) return;
     sem_check_init_read(e, line);
     if (type_known(e->type) && !type_numeric(e->type))
         SEM_ERROR(line, "type mismatch: operator '%s' needs a rakam or kasr operand, got '%s'",
@@ -1226,7 +1246,6 @@ static void sem_check_step(const ExprInfo *e, const char *op, int line) {
 static void sem_check_input(const ExprInfo *e, int line) {
     char b1[64];
     if (!sem_check_target(e, line, "read input (edini) into")) return;
-    if (is_attr_target(e)) return;
     if (type_known(e->type) &&
         (e->type == TYPE_OBJECT || e->type == TYPE_NULL || e->type == TYPE_VOID))
         SEM_ERROR(line, "edini can only read a rakam, kasr, harf, kalam or ah_la value; '%s' is '%s'",
@@ -1463,6 +1482,311 @@ static void sem_check_case_label(const ExprInfo *label, int line) {
     c->line = line;
     c->next = sw->labels;
     sw->labels = c;
+}
+
+/* ============================================================================
+ * [YASSIN] Class & object semantic checks and quadruples
+ *
+ * Quad layout (unused fields print as "-"):
+ *   classes       CLASS_BEGIN C - -          CLASS_END C - -
+ *   methods       METHOD_BEGIN C.m - -       METHOD_END C.m - -
+ *   constructors  CTOR_BEGIN C.C - -         CTOR_END C.C - -
+ *   objects       NEW C - t                  t = new object of class C
+ *   attributes    GET_ATTR obj a t           t = obj.a
+ *                 SET_ATTR obj a v           obj.a = v
+ *   calls         PARAM obj; PARAM v ...; CALL_METHOD C.m n t
+ *                 n counts the arguments, not the receiver; t = "-" for wala_haga
+ *
+ * `ana` is the place "this". Attribute initializers become SET_ATTR this ...
+ * rows directly between CLASS_BEGIN and CLASS_END: they run for each NEW.
+ *
+ * Like the core checks, an expression of unknown type is never reported again.
+ * The compiler is single-pass, so classes and members are declared before use.
+ * ============================================================================ */
+
+/* Classes with a syntax error in their body may have lost members to error
+ * recovery, so a "missing" member of such a class is not reported. */
+typedef struct ClassNote {
+    Symbol           *cls;
+    int               errors_before;
+    int               closed;
+    int               broken;
+    struct ClassNote *next;
+} ClassNote;
+
+static ClassNote *class_notes = NULL;
+
+static void class_note_open(Symbol *cls) {
+    ClassNote *n = (ClassNote *)xcalloc(1, sizeof(ClassNote));
+    n->cls = cls;
+    n->errors_before = syntax_errors + lex_errors;
+    n->next = class_notes;
+    class_notes = n;
+}
+
+static int class_is_broken(const Symbol *cls) {
+    for (ClassNote *n = class_notes; n; n = n->next)
+        if (n->cls == cls)
+            return n->closed ? n->broken : (syntax_errors + lex_errors != n->errors_before);
+    return 0;
+}
+
+static void class_note_close(const Symbol *cls) {
+    for (ClassNote *n = class_notes; n; n = n->next) {
+        if (n->cls != cls) continue;
+        n->broken = class_is_broken(cls);
+        n->closed = 1;
+        return;
+    }
+}
+
+/* Inside a class its own name means that class, even if it is a duplicate. */
+static Symbol *resolve_class(const char *name) {
+    if (current_class && name && strcmp(current_class->name, name) == 0) return current_class;
+    return sym_lookup_class(name);
+}
+
+/* "Class.member", or just the member when the class is unknown. */
+static char *qualified_name(const char *cls, const char *member) {
+    if (!cls) return xstrdup(member);
+    size_t n = strlen(cls) + strlen(member) + 2;
+    char *q = (char *)xcalloc(n, 1);
+    snprintf(q, n, "%s.%s", cls, member);
+    return q;
+}
+
+/* ---------- Class names ---------- */
+
+/* `Foo x = gedid Foo();` is one mistake, so it is reported once per line. */
+static void report_bad_class(const char *name, int line) {
+    static char *last_name = NULL;
+    static int   last_line = 0;
+    if (last_name && last_line == line && strcmp(last_name, name) == 0) return;
+    last_name = xstrdup(name);
+    last_line = line;
+
+    Symbol *other = sym_lookup(name);
+    if (other)
+        SEM_ERROR(line, "'%s' is a %s, not a class", name, kind_word(other->kind));
+    else
+        SEM_ERROR(line, "undeclared class '%s'", name);
+}
+
+/* A class name used as a type. An undeclared one gives TYPE_ERROR (keeping the
+ * name for the symbol table), so whatever uses the type is not reported again. */
+static TypeInfo class_type(const char *name, int line, int report) {
+    Symbol *cls = resolve_class(name);
+    if (cls) {
+        sym_mark_used(cls);
+        return make_type(TYPE_OBJECT, name, 0);
+    }
+    if (report) report_bad_class(name, line);
+    return make_type(TYPE_ERROR, name, 0);
+}
+
+static void sem_check_class_decl(const char *name, int line) {
+    Symbol *prev = sym_lookup_current(name);
+    if (prev && prev->kind == SYM_CLASS)
+        SEM_ERROR(line, "duplicate class '%s': already declared on line %d in this scope",
+                  name, prev->line_decl);
+    else
+        sem_check_redeclaration(name, line, "class");
+}
+
+/* ---------- Methods and constructors ---------- */
+
+static void sem_check_method_decl(const char *name, int line) {
+    if (current_class && strcmp(name, current_class->name) == 0)
+        SEM_ERROR(line, "method '%s' has the name of its class; a constructor is written without a return type",
+                  name);
+    sem_check_redeclaration(name, line, "method");
+}
+
+static void sem_check_ctor_decl(const char *name, int line) {
+    if (current_class && strcmp(name, current_class->name) != 0)
+        SEM_ERROR(line, "constructor '%s' must have the same name as its class '%s' (a method needs a return type)",
+                  name, current_class->name);
+    sem_check_redeclaration(name, line, "constructor");
+}
+
+static void begin_member_func(const char *begin_op, const char *name, TypeInfo ret,
+                              int line, int is_ctor, AccessMod access) {
+    sym_begin_func(name, ret, line, is_ctor, access);
+    emit(begin_op, qualified_name(current_class ? current_class->name : NULL, name), NULL, NULL);
+}
+
+static void end_member_func(const char *end_op, const char *name) {
+    emit(end_op, qualified_name(current_class ? current_class->name : NULL, name), NULL, NULL);
+    sym_end_func();
+}
+
+/* ---------- Member access ---------- */
+
+static void sem_check_access(const Symbol *cls, const Symbol *mem, int line) {
+    if (mem->access == ACCESS_PRIVATE && current_class != cls)
+        SEM_ERROR(line, "%s '%s' is serri in class '%s', so it cannot be used outside that class",
+                  kind_word(mem->kind), mem->name, cls->name);
+}
+
+/* Find `name` in the class of `obj` and check that it may be used here.
+ * Returns NULL after reporting why it cannot be (or if `obj` was already bad). */
+static Symbol *resolve_member(const ExprInfo *obj, const char *name, int want_method, int line) {
+    char b[64];
+    if (!type_known(obj->type)) return NULL;
+    if (obj->is_array) {
+        SEM_ERROR(line, "'%s' is an array, so it has no member '%s'; use an element such as %s[0].%s",
+                  expr_name(obj), name, expr_name(obj), name);
+        return NULL;
+    }
+    if (obj->type != TYPE_OBJECT) {
+        SEM_ERROR(line, "'%s' is '%s', not an object, so it has no member '%s'",
+                  expr_name(obj), expr_type_name(obj, b, sizeof b), name);
+        return NULL;
+    }
+    Symbol *cls = resolve_class(obj->class_name);
+    if (!cls) return NULL;
+
+    Symbol *mem = sym_lookup_in(cls->member_scope, name);
+    if (!mem) {
+        if (!class_is_broken(cls))
+            SEM_ERROR(line, "class '%s' has no %s '%s'%s", cls->name,
+                      want_method ? "method" : "attribute", name,
+                      cls == current_class ? " declared before this line" : "");
+        return NULL;
+    }
+    if (mem->kind == SYM_CTOR) {
+        SEM_ERROR(line, "constructor '%s' can only be called with gedid", name);
+        return NULL;
+    }
+    if (want_method && mem->kind != SYM_METHOD) {
+        SEM_ERROR(line, "'%s' is an attribute of class '%s', not a method, so it cannot be called",
+                  name, cls->name);
+        return NULL;
+    }
+    if (!want_method && mem->kind == SYM_METHOD) {
+        SEM_ERROR(line, "'%s' is a method of class '%s'; call it as %s(...)", name, cls->name, name);
+        return NULL;
+    }
+    sem_check_access(cls, mem, line);
+    return mem;
+}
+
+/* The object left of a '.': check it as a value, then load it if needed. */
+static ExprInfo eval_receiver(ExprInfo obj, int line) {
+    sem_check_rvalue(&obj, line);
+    if (obj.sym) sym_mark_used(obj.sym);
+    return to_rvalue(obj);     /* a.b.c loads a.b, pts[i].x loads pts[i] */
+}
+
+/* obj.attr: only a reference; to_rvalue / gen_store emit GET_ATTR / SET_ATTR. */
+static ExprInfo make_attr_ref(ExprInfo obj, const char *name, int line) {
+    obj = eval_receiver(obj, line);
+    Symbol *mem = resolve_member(&obj, name, 0, line);
+    ExprInfo e = mem ? make_expr(mem->type.kind, mem->type.class_name, name, line)
+                     : make_expr(TYPE_ERROR, NULL, name, line);
+    e.is_array    = mem ? mem->type.is_array : 0;
+    e.sym         = mem;
+    e.base_obj    = xstrdup(obj.place);
+    e.member_name = xstrdup(name);
+    e.is_lvalue   = 1;
+    return e;
+}
+
+static void sem_check_attr_assign(const ExprInfo *lhs, const ExprInfo *rhs, int line) {
+    char b1[64], b2[64];
+    TypeInfo dst = lhs->sym->type;
+    if (types_compatible(dst, rhs)) return;
+    /* The class scope that owns the attribute is named "class:C". */
+    const char *owner = "";
+    for (Scope *sc = all_scopes_head; sc; sc = sc->next_all)
+        if (sc->id == lhs->sym->scope_id) owner = sc->name + strlen("class:");
+    SEM_ERROR(line, "type mismatch: cannot assign a '%s' value to attribute '%s.%s' of type '%s'%s",
+              expr_type_name(rhs, b1, sizeof b1), owner, lhs->sym->name,
+              typeinfo_str(dst, b2, sizeof b2), compat_hint(dst, rhs));
+}
+
+/* `rakam n = 4;` / `rakam a[2] = {1, 2};` directly in a fasl body. */
+static void gen_attr_init(const char *name, const ExprInfo *init) {
+    emit("SET_ATTR", "this", name, coerce_place(init, pending_decl_type.kind));
+}
+
+static void gen_attr_array_init(const char *name, ArgList *values) {
+    char *arr = new_temp();
+    int k = 0;
+    emit("GET_ATTR", "this", name, arr);
+    for (ArgNode *a = values ? values->head : NULL; a; a = a->next, k++) {
+        char idx[16];
+        snprintf(idx, sizeof(idx), "%d", k);
+        emit("ARR_STORE", coerce_place(&a->info, pending_decl_type.kind), idx, arr);
+    }
+}
+
+/* ---------- Method calls and gedid ---------- */
+
+/* PARAM receiver; PARAM per argument; CALL_METHOD C.m n t */
+static char *gen_method_call(const char *receiver, const char *cls, const char *name,
+                             Symbol *fn, ArgList *args) {
+    int n = args ? args->count : 0, i = 0;
+    const char **places = (const char **)xcalloc((size_t)n + 1, sizeof(char *));
+    ParamInfo *p = fn ? fn->params : NULL;
+
+    /* Convert first, so the PARAM rows of one call are contiguous. */
+    for (ArgNode *a = args ? args->head : NULL; a; a = a->next, i++) {
+        places[i] = (p && !p->is_array) ? coerce_place(&a->info, p->type.kind) : a->info.place;
+        if (p) p = p->next;
+    }
+    emit("PARAM", receiver, NULL, NULL);
+    for (i = 0; i < n; i++) emit("PARAM", places[i], NULL, NULL);
+    free(places);
+
+    char count[16];
+    snprintf(count, sizeof(count), "%d", n);
+    int no_value = fn && (fn->kind == SYM_CTOR || fn->type.kind == TYPE_VOID);
+    char *t = no_value ? NULL : new_temp();
+    emit("CALL_METHOD", qualified_name(cls, name), count, t);
+    return t;
+}
+
+static ExprInfo make_method_call(ExprInfo obj, const char *name, ArgList *args, int line) {
+    obj = eval_receiver(obj, line);
+    Symbol *mem = resolve_member(&obj, name, 1, line);
+    const char *cls = obj.type == TYPE_OBJECT ? obj.class_name : NULL;
+    ExprInfo e = mem ? make_expr(mem->type.kind, mem->type.class_name, NULL, line)
+                     : make_expr(TYPE_ERROR, NULL, NULL, line);
+    e.sym = mem;
+    e.place = gen_method_call(obj.place, cls, name, mem, args);
+    if (mem) {
+        sym_mark_used(mem);
+        sem_check_call(qualified_name(cls, name), mem, args, line, &e);
+    }
+    return e;
+}
+
+/* gedid C(args): NEW C - t, then the constructor (if any) runs on t. */
+static ExprInfo make_new(const char *name, ArgList *args, int line) {
+    TypeInfo type = class_type(name, line, 1);
+    ExprInfo e = make_expr(type.kind, type.class_name, new_temp(), line);
+    emit("NEW", name, NULL, e.place);
+    if (type.kind != TYPE_OBJECT) return e;
+
+    Symbol *cls = resolve_class(name), *ctor = NULL;
+    for (Symbol *s = cls->member_scope->symbols; s && !ctor; s = s->next)
+        if (s->kind == SYM_CTOR && strcmp(s->name, name) == 0) ctor = s;
+    if (!ctor) {
+        if (args && args->count > 0 && !class_is_broken(cls))
+            SEM_ERROR(line, "class '%s' has no constructor, so gedid %s() takes no arguments, got %d",
+                      name, name, args->count);
+        return e;
+    }
+    sym_mark_used(ctor);
+    sem_check_access(cls, ctor, line);
+    /* Same argument rules as a method; sem_check_call only refuses constructors
+     * because they cannot be called by name. */
+    Symbol callable = *ctor;
+    callable.kind = SYM_METHOD;
+    sem_check_call(name, &callable, args, line, &e);
+    gen_method_call(e.place, name, name, ctor, args);
+    return e;
 }
 
 /* ---------- Syntax-error recovery ----------
@@ -1759,10 +2083,11 @@ type
     | BOOL        { $$ = pending_decl_type = make_type(TYPE_BOOL,   NULL, 0); }
     | VOID        { $$ = pending_decl_type = make_type(TYPE_VOID,   NULL, 0); }
     | IDENTIFIER  {
-        /* Class name used as a type. Also stashed for decl_item binding. */
-        Symbol *cls = sym_lookup_class($1);
-        if (cls) sym_mark_used(cls);
-        $$ = pending_decl_type = make_type(TYPE_OBJECT, $1, 0);
+        /* Class name used as a type. Also stashed for decl_item binding.
+         * [YASSIN]: the class must exist. Any lookahead but a name means this
+         * is a syntax error about to be reported, not a class name. */
+        $$ = pending_decl_type = class_type($1, @1.first_line,
+                                            yychar == YYEMPTY || yychar == IDENTIFIER);
     }
     ;
 
@@ -1776,7 +2101,7 @@ type
  * [YOUSSEF]: Redeclaration / type-compatibility checks belong on decl_item
  *   (the symbol is inserted there) or immediately after bind_decl_symbol.
  * [SEIF]: Emit ASSIGN / array-init quadruples for items with has_init.
- * [YASSIN]: When the declarator's type kind is TYPE_OBJECT, verify the class exists.
+ * [YASSIN]: Class names are verified where `type` is reduced (class_type).
  */
 var_decl
     : type decl_list semi {
@@ -1804,9 +2129,10 @@ decl_item
         sem_check_decl($1, @1.first_line, &$3, 0, 0, NULL);                /* [YOUSSEF] */
         $$ = decl_item_create($1, @1.first_line, 0, 0, 1, $3, NULL);
         bind_decl_symbol($$);
-        /* [SEIF]: attribute initializers in a fasl body are left to [YASSIN] */
         if (in_code_context())
             emit("ASSIGN", coerce_place(&$3, pending_decl_type.kind), NULL, $1);
+        else
+            gen_attr_init($1, &$3);                                        /* [YASSIN] */
     }
     | IDENTIFIER '=' error {
         /* [YOUSSEF] recovery: `rakam z = 1 +;` still declares z, so later uses
@@ -1834,6 +2160,7 @@ decl_item
             snprintf(idx, sizeof(idx), "%d", k);
             emit("ARR_STORE", coerce_place(&a->info, pending_decl_type.kind), idx, $1);
         }
+        if (!in_code_context()) gen_attr_array_init($1, $7);               /* [YASSIN] */
     }
     ;
 
@@ -1891,12 +2218,14 @@ param
 class_decl
     : CLASS IDENTIFIER '{'
       {
-          /* [YASSIN]: duplicate class check + CLASS_BEGIN quad */
-          sym_enter_class($2, @2.first_line);
+          sem_check_class_decl($2, @2.first_line);            /* [YASSIN] */
+          class_note_open(sym_enter_class($2, @2.first_line));
+          emit("CLASS_BEGIN", $2, NULL, NULL);
       }
       member_list '}'
       {
-          /* [YASSIN]: CLASS_END quad */
+          emit("CLASS_END", $2, NULL, NULL);                  /* [YASSIN] */
+          class_note_close(current_class);
           sym_exit_class();
       }
     ;
@@ -1919,23 +2248,22 @@ member
     }
     | access_opt type IDENTIFIER '('
       {
-          /* [YASSIN]: duplicate method check + METHOD_BEGIN quad */
-          sym_begin_func($3, $2, @3.first_line, 0, (AccessMod)$1);
+          sem_check_method_decl($3, @3.first_line);           /* [YASSIN] */
+          begin_member_func("METHOD_BEGIN", $3, $2, @3.first_line, 0, (AccessMod)$1);
       }
       param_list_opt rparen block
       {
-          /* [YASSIN]: METHOD_END quad */
-          sym_end_func();
+          end_member_func("METHOD_END", $3);                  /* [YASSIN] */
       }
     | access_opt IDENTIFIER '('
       {
-          /* [YASSIN]: bonus ctor checks (name matches class) + CTOR_BEGIN quad */
-          sym_begin_func($2, make_type(TYPE_VOID, NULL, 0), @2.first_line, 1, (AccessMod)$1);
+          sem_check_ctor_decl($2, @2.first_line);             /* [YASSIN] */
+          begin_member_func("CTOR_BEGIN", $2, make_type(TYPE_VOID, NULL, 0),
+                            @2.first_line, 1, (AccessMod)$1);
       }
       param_list_opt rparen block
       {
-          /* [YASSIN]: CTOR_END quad */
-          sym_end_func();
+          end_member_func("CTOR_END", $2);                    /* [YASSIN] */
       }
     | error ';'        { yyerrok; }     /* [YOUSSEF] recovery: skip a broken member */
     ;
@@ -2184,7 +2512,7 @@ for_init
     | type IDENTIFIER '=' expr {
         sem_check_decl($2, @2.first_line, &$4, 0, 0, NULL);        /* [YOUSSEF] */
         Symbol *s = sym_insert(current_scope, $2,
-                               ($1.kind == TYPE_OBJECT) ? SYM_OBJECT : SYM_VAR,
+                               $1.class_name ? SYM_OBJECT : SYM_VAR,
                                $1, @2.first_line);
         sym_mark_init(s);
         emit("ASSIGN", coerce_place(&$4, $1.kind), NULL, $2);   /* [SEIF] */
@@ -2322,15 +2650,7 @@ expr
     | literal               { $$ = $1; }
     | '(' expr ')'          { $$ = $2; }
     | NEW IDENTIFIER '(' arg_list_opt ')' {
-        /* [YASSIN]: verify class exists, check ctor args, emit NEW quad */
-        Symbol *cls = sym_lookup_class($2);
-        if (cls) {
-            sym_mark_used(cls);
-            Symbol *ctor = sym_lookup_in(cls->member_scope, cls->name);
-            if (ctor && ctor->kind == SYM_CTOR) sym_mark_used(ctor);
-        }
-        $$ = make_expr(TYPE_OBJECT, $2, NULL, @2.first_line);
-        $$.is_lvalue = 0;
+        $$ = make_new($2, $4, @2.first_line);   /* [YASSIN] */
     }
     ;
 
@@ -2343,19 +2663,19 @@ postfix_expr
             $$.sym = s;
         } else {
             $$ = make_expr(TYPE_UNKNOWN, NULL, $1, yylineno);
-            /* [YOUSSEF] `obj.x` / `obj.m()` on an undeclared object is [YASSIN]'s check */
-            if (yychar != '.')
-                SEM_ERROR(@1.first_line, "undeclared identifier '%s'", $1);
+            SEM_ERROR(@1.first_line, "undeclared %s '%s'",
+                      yychar == '.' ? "object" : "identifier", $1);   /* [YASSIN]: obj.x, obj.m() */
         }
         $$.is_lvalue = 1;
     }
     | THIS {
-        /* [YASSIN]: report error if sym_current_class() == NULL.
-         * Leave sym NULL so `ana` is not recorded as a use of the class symbol. */
-        if (current_class)
+        /* [YASSIN]: leave sym NULL so `ana` is not recorded as a use of the class symbol. */
+        if (current_class) {
             $$ = make_expr(TYPE_OBJECT, current_class->name, "this", @1.first_line);
-        else
+        } else {
+            SEM_ERROR(@1.first_line, "ana used outside a class");
             $$ = make_expr(TYPE_UNKNOWN, NULL, "this", @1.first_line);
+        }
         $$.is_lvalue = 0;
     }
     | IDENTIFIER '(' arg_list_opt rparen {
@@ -2369,44 +2689,17 @@ postfix_expr
             $$ = make_expr(TYPE_UNKNOWN, NULL, $1, yylineno);
         }
         $$.is_lvalue = 0;
-        $$.place = gen_call($1, fn, $3);   /* [SEIF]: result temp, NULL for wala_haga */
+        /* [SEIF]: result temp, NULL for wala_haga. [YASSIN]: m() is ana.m() inside a class */
+        $$.place = (fn && fn->kind == SYM_METHOD && current_class)
+                   ? gen_method_call("this", current_class->name, $1, fn, $3)
+                   : gen_call($1, fn, $3);
         sem_check_call($1, fn, $3, @1.first_line, &$$);   /* [YOUSSEF] */
     }
     | postfix_expr '.' IDENTIFIER {
-        /* [YASSIN]: check undeclared obj/attr + serri access + GET_ATTR quad */
-        $1 = to_rvalue($1);   /* [SEIF]: pts[i].x loads pts[i] first */
-        if ($1.sym) sym_mark_used((Symbol *)$1.sym);
-        Symbol *mem = ($1.type == TYPE_OBJECT && $1.class_name)
-                      ? sym_lookup_member($1.class_name, $3)
-                      : NULL;
-        if (mem) {
-            $$ = make_expr(mem->type.kind, mem->type.class_name, mem->name, yylineno);
-            $$.is_array = mem->type.is_array;
-            $$.sym = mem;
-        } else {
-            $$ = make_expr(TYPE_UNKNOWN, NULL, $3, yylineno);
-        }
-        $$.base_obj = xstrdup($1.place);
-        $$.member_name = xstrdup($3);
-        $$.is_lvalue = 1;
+        $$ = make_attr_ref($1, $3, @3.first_line);          /* [YASSIN] */
     }
     | postfix_expr '.' IDENTIFIER '(' arg_list_opt ')' {
-        /* [YASSIN]: check undeclared obj/method + arg count/types + CALL_METHOD quad */
-        $1 = to_rvalue($1);   /* [SEIF]: pts[i].m() loads pts[i] first */
-        if ($1.sym) sym_mark_used((Symbol *)$1.sym);
-        Symbol *mem = ($1.type == TYPE_OBJECT && $1.class_name)
-                      ? sym_lookup_member($1.class_name, $3)
-                      : NULL;
-        if (mem) {
-            sym_mark_used(mem);
-            $$ = make_expr(mem->type.kind, mem->type.class_name, mem->name, yylineno);
-            $$.sym = mem;
-        } else {
-            $$ = make_expr(TYPE_UNKNOWN, NULL, $3, yylineno);
-        }
-        $$.base_obj = xstrdup($1.place);
-        $$.member_name = xstrdup($3);
-        $$.is_lvalue = 0;
+        $$ = make_method_call($1, $3, $5, @3.first_line);   /* [YASSIN] */
     }
     | postfix_expr '[' expr ']' {
         sem_check_index(&$1, &$3, @2.first_line);   /* [YOUSSEF] array type, rakam index, constant range */
@@ -2418,10 +2711,9 @@ postfix_expr
         $$.is_array = 0;
         $$.sym = $1.sym;
         $$.is_lvalue = 1;
-        /* [SEIF]: index place (see is_elem_ref); base_obj marks an element of an
-         * attribute array (t.scores[i]), whose stores belong to [YASSIN]. */
+        /* [SEIF]: index place (see is_elem_ref). [YASSIN]: for t.scores[i],
+         * to_rvalue already loaded the array reference with GET_ATTR. */
         $$.sval = xstrdup($3.place ? $3.place : "-");
-        $$.base_obj = xstrdup($1.base_obj);
     }
     ;
 
