@@ -64,5 +64,5 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
   so keep those headers and the final `Tamam`/`Mesh tamam` line stable if you change main().
 - Program output for evaluation: quadruples, syntax errors, semantic errors, symbol table.
 - Final document: `docs/Koshary-Phase-II.pdf` (overview, tools, tokens, quadruple list, class/object
-  syntax, class tokens and quadruples, sample runs with a printed symbol table, team and student IDs).
+  syntax, class tokens and quadruples, sample runs with a printed symbol table, the GUI, team and student IDs).
   The per-member drafts it was built from are the `docs/report-*.md` files.

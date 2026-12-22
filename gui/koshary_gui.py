@@ -205,8 +205,13 @@ class App:
             self.tabs.add(frame, text=title.title())
             self.out[key] = t
         pane.add(self.tabs, weight=1)
-        # the editor gets 42% of the width, the output (wide tables) the rest
-        self.root.after(80, lambda: pane.sashpos(0, int(pane.winfo_width() * 0.42)))
+        # the editor gets 42% of the width, the output (wide tables) the rest; set it
+        # once the window has its real size
+        def place_sash(event):
+            if event.width > 200:
+                pane.sashpos(0, int(event.width * 0.42))
+                pane.unbind("<Configure>")
+        pane.bind("<Configure>", place_sash)
 
     def _yview(self, *args):
         self.editor.yview(*args)
