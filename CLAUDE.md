@@ -32,6 +32,8 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
 - Quad layout and helpers (`gen_binary`, `gen_store`, control-flow stack, ...) are documented in the
   `[SEIF] Quadruple generation helpers` block of `src/parser.y`; the opcode table is in
   `docs/report-seif-quadruples.md`.
+- Class/object checks and quads (`make_attr_ref`, `make_method_call`, `make_new`, ...) are in the `[YASSIN]`
+  block of `src/parser.y`; the opcode table is in `docs/report-yassin-classes.md`.
 - `docs/language-spec.md` — the language reference; also source material for the final project document.
 
 ## Rules

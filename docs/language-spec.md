@@ -157,8 +157,8 @@ acc.deposit(100.0);                      // method call
 c.center.x = 10;                         // chained access
 ```
 `makshoof` / `serri` may be placed before any attribute, method or constructor.
-Enforcing them (e.g. reporting access to a `serri` attribute from outside the
-class) is a Phase 2 semantic check.
+A `serri` member can only be used inside its own class; a member with no modifier
+can be used anywhere.
 
 ## Comments
 `// line comment` and `/* block comment */`
@@ -213,8 +213,13 @@ array, `ana` and a call result cannot.
 **Warnings.** Reading a variable before any statement gave it a value, and a
 variable that is never read, are warnings (they do not make the program fail).
 
-Class and object rules (undeclared classes, attributes and methods, attribute
-types, method arguments, `serri` access) are checked as well; see the classes section.
+**Classes and objects.** A class is declared before it is used, once per scope,
+and a member before the methods that use it. `obj.name` needs a declared object
+whose class has that attribute or method. Values stored in attributes and method
+arguments follow the type rules above. A constructor has the name of its class;
+`gedid C(...)` takes the constructor's arguments, or none if there is no
+constructor. Methods and constructors cannot be overloaded. `serri` members are
+only accessible inside their class, and `ana` only exists inside a class.
 
 ## Error handling
 
