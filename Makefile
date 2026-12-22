@@ -35,7 +35,11 @@ $(TARGET): $(BUILD)/parser.tab.c $(BUILD)/lex.yy.c
 test: $(TARGET)
 	./run_tests.sh
 
+# Optional GUI (Python 3 + tkinter); it runs ./koshary on the program in its editor.
+gui: $(TARGET)
+	python3 gui/koshary_gui.py
+
 clean:
 	rm -rf $(BUILD) $(TARGET)
 
-.PHONY: all test clean
+.PHONY: all test gui clean

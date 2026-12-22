@@ -59,7 +59,9 @@ CI (`.github/workflows/ci.yml`) runs `make` and `make test` on every push and pu
   3. **Syntax error handler** (Youssef) — `error` recovery rules; several errors per run.
   4. **Semantic analyzer** — core checks and bonus checks (Youssef), class checks and the
      `serri`/`ana`/constructor bonus checks (Yassin).
-  The GUI (optional bonus) was not built.
+  Optional GUI (bonus): `gui/koshary_gui.py` (`make gui`), Python + tkinter only. It runs
+  `./koshary` on the editor text (stdin) and splits the output by the `==== SECTION ====` headers,
+  so keep those headers and the final `Tamam`/`Mesh tamam` line stable if you change main().
 - Program output for evaluation: quadruples, syntax errors, semantic errors, symbol table.
 - Final document: `docs/Koshary-Phase-II.pdf` (overview, tools, tokens, quadruple list, class/object
   syntax, class tokens and quadruples, sample runs with a printed symbol table, team and student IDs).

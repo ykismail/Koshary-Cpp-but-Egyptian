@@ -8,6 +8,9 @@ lex.yy.c
 *.tab.h
 *.output
 
+# python (gui)
+__pycache__/
+
 # editors / OS
 .vscode/
 .idea/
